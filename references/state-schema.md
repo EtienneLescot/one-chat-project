@@ -42,6 +42,7 @@ the hub portable across harnesses, resilient to `/compact`, and usable even if
       "icon": "🐛",
       "status": "waiting",
       "pinned": true,
+      "origin": "managed",
       "harness": "antigravity",
       "harness_thread_id": "subagent-uuid-or-branch",
       "workspace": "share",
@@ -63,11 +64,17 @@ Valid `status` values:
 - `blocked` (`🔴`) — waiting on user decision or external dependency
 - `archived` (`📦`) — closed and hidden from active focus
 
+Valid `origin` values:
+- `managed` — spawned and orchestrated directly by the Hub
+- `git-worktree` — observed automatically from secondary `git worktree` checkouts via `hub.py sync`
+- `sidebar-sync` — observed read-only from native harness session lists via `hub.py sync`
+
 Valid `workspace` values:
 - `inherit` — shared read-only or single-writer workspace
 - `share` — isolated working copy sharing repo storage (Antigravity)
 - `branch` — isolated cloned branch (Antigravity)
 - `worktree` — dedicated `git worktree` (Codex / OpenCode / Generic)
+- `sidebar` — observed external session in the harness sidebar
 - `cloud` — remote/cloud thread
 
 ## 3. `MEMORY.md`

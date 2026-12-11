@@ -60,7 +60,8 @@ git clone https://github.com/EtienneLescot/one-chat-project.git ~/.gemini/config
 | Single Coordinator Loop (`SKILL.md`) | ✅ | ✅ | ✅ | ✅ | ✅ |
 | Parallel Subagents / Threads | ✅ `invoke_subagent` | ✅ `spawn_agent` | ✅ `task` / `context: fork` | ✅ `@deepseek-ai/dsh-subagent` | ✅ Native or Handoff files |
 | Isolated Code Workspaces | ✅ `share` / `branch` | ✅ `git worktree` | ✅ `git worktree` | ✅ `git worktree` | ✅ `git worktree` |
-| Auto-Pin, Star & Icon Title (`🧭`) | ✅ `ConversationService` | Banner fallback | Banner fallback | Optional Cordis plugin | Banner fallback |
+| Auto-Pin, Star & Icon Title (`🧭`) | ✅ `hub.py pin` (`ConversationService`) | Banner fallback | Banner fallback | Optional Cordis plugin | Banner fallback |
+| Auto-Discover Existing Work (`hub.py sync`) | ✅ Git worktrees + Sidebar chats | ✅ Git worktrees | ✅ Git worktrees | ✅ Git worktrees | ✅ Git worktrees |
 | Clickable Thread Deep Links | ✅ `conversation://<id>` | `/subagents` | Task IDs | Session IDs | File links |
 | Shared `MEMORY.md` & `DASHBOARD.md` | ✅ | ✅ | ✅ | ✅ | ✅ |
 | Offline Visual HTML Cockpit | ✅ | ✅ | ✅ | ✅ | ✅ |
@@ -83,12 +84,14 @@ When activated in a project, `one-chat-project` creates a lightweight `.one-chat
 
 - **Start a Project Hub:**
   > *"Use `/one-chat-project` (or `$one-chat-project`) to manage this repo from this conversation."*
-  The coordinator initializes `.one-chat/`, auto-pins and titles the conversation `🧭 MyRepo — Hub` (on Antigravity), and stands ready.
+  The coordinator initializes `.one-chat/`, runs `hub.py pin` (auto-pinning & titling `🧭 MyRepo — Hub` on Antigravity), and runs `hub.py sync` to surface any active git worktrees or existing sidebar sessions.
 - **Delegate Parallel Work:**
   > *"Investigate the slow SQL query, fix the OAuth refresh race condition, and update the API docs."*
   The coordinator spawns `T-001 🔍`, `T-002 🐛`, and `T-003 📝` in parallel isolated contexts, tracks them, and reports back concisely without flooding your main chat.
-- **Check Status / Open Visual Cockpit:**
-  > *"Show project status"* or *"Open the visual dashboard"*
+- **Check Status / Sync External Work / Open Visual Cockpit:**
+  > *"Show project status"*, *"Sync active worktrees"*, or *"Open the visual dashboard"*
+- **Bring Context from an Existing Chat:**
+  On Antigravity, use native **`@<conversation-name>`** mentions right inside your Hub chat to attach context from an older conversation in one click (no copy-paste needed).
 - **Survive `/compact` or Start a Fresh Chat:**
   > Open a new chat and say *"/one-chat-project resume"* — the coordinator reads `.one-chat/threads.json` and `.one-chat/MEMORY.md` and picks up seamlessly.
 
@@ -97,7 +100,8 @@ When activated in a project, `one-chat-project` creates a lightweight `.one-chat
 ## Honest Limitations
 
 - **Local vs. Cloud Execution:** Unlike Anthropic's cloud-hosted Claude Projects VMs, local harnesses run subagents on your machine — background threads pause/stop if your computer sleeps or the app exits.
-- **Native Sidebar UI:** Only harnesses with a conversation-annotation API (currently Antigravity via `ConversationService`) support programmatic pinning, starring, and icon titling of the main chat tab. Other harnesses get the cockpit banner + `dashboard.html`.
+- **Managed vs. Observed Threads:** Threads spawned *by* the Hub (`origin: "managed"`) have full bidirectional orchestration. Pre-existing standalone chats or git worktrees discovered via `hub.py sync` are **observed read-only** (no harness lets an agent remotely inject prompts into another unrelated chat tab) — though you can reference them natively (e.g. `@mention` in Antigravity) or adopt their branch into a new Hub thread.
+- **Native Sidebar UI & Sandbox:** Only harnesses with a local conversation API (currently Antigravity via `ConversationService`) support programmatic pinning, starring, icon titling, and sidebar session listing. On Antigravity, if Terminal Sandbox blocks localhost calls (`HTTP 403`), disable **Project Settings → Sandbox Mode** for that project to unlock native pinning & sidebar sync (`git` worktree sync still works regardless).
 
 ---
 

@@ -9,6 +9,7 @@ import html
 import json
 import os
 import re
+import subprocess
 import sys
 import tempfile
 import urllib.error
@@ -47,6 +48,17 @@ STATUS_BADGES = {
     "blocked": ("🔴", "Blocked"),
     "archived": ("📦", "Archived"),
 }
+
+ORIGIN_BADGES = {
+    "git-worktree": "🌿 Worktree",
+    "sidebar-sync": "💬 Observed",
+}
+
+ANTIGRAVITY_SANDBOX_HINT = (
+    "Hint: Antigravity Terminal Sandbox is blocking local ConversationService calls. "
+    "Disable Sandbox Mode in Antigravity Project Settings to enable auto-pinning & sidebar sync, "
+    "or attach an existing conversation in chat using @mention."
+)
 
 MEMORY_SECTIONS = {
     "decisions": "Architecture Decisions",
@@ -268,7 +280,13 @@ def render_dashboard_html(
             action_html = f'<span class="meta-chip" title="Harness thread ID">{html.escape(harness_tid)}</span>'
 
         pin_badge = '<span class="pin-badge" title="Pinned thread">📌 Pinned</span>' if pinned else ""
-        search_blob = html.escape(f"{tid} {title} {scope} {summary} {status} {workspace}".lower(), quote=True)
+        origin = t.get("origin") or "managed"
+        origin_badge = (
+            f'<span class="meta-chip">{html.escape(ORIGIN_BADGES[origin])}</span>'
+            if origin in ORIGIN_BADGES
+            else ""
+        )
+        search_blob = html.escape(f"{tid} {title} {scope} {summary} {status} {workspace} {origin}".lower(), quote=True)
 
         cards_html.append(
             f"""
@@ -289,6 +307,7 @@ def render_dashboard_html(
               <div class="card-meta">
                 <span class="meta-chip">📁 {html.escape(scope)}</span>
                 <span class="meta-chip">🔀 {html.escape(workspace)}</span>
+                {origin_badge}
                 {action_html}
               </div>
               <div class="card-footer">Updated {html.escape(updated)}</div>
@@ -740,6 +759,7 @@ def cmd_thread_add(args: argparse.Namespace) -> int:
         "icon": args.icon,
         "status": args.status,
         "pinned": bool(args.pinned),
+        "origin": "managed",
         "harness": project.get("harness", "generic"),
         "harness_thread_id": args.harness_id or "",
         "workspace": args.workspace,
@@ -897,29 +917,348 @@ def cmd_dashboard(args: argparse.Namespace) -> int:
     return 0
 
 
-def cmd_pin_antigravity(args: argparse.Namespace) -> int:
+def _antigravity_post(method: str, payload: dict[str, Any]) -> tuple[int, dict[str, Any] | None, str]:
     addr = os.environ.get("ANTIGRAVITY_LS_ADDRESS", "").strip()
     csrf = os.environ.get("ANTIGRAVITY_CSRF_TOKEN", "").strip()
-    conv_id = (args.conversation_id or os.environ.get("ANTIGRAVITY_CONVERSATION_ID", "")).strip()
-
-    if not addr or not csrf or not conv_id:
+    if not addr or not csrf:
         missing = [
             name
             for name, val in (
                 ("ANTIGRAVITY_LS_ADDRESS", addr),
                 ("ANTIGRAVITY_CSRF_TOKEN", csrf),
-                ("ANTIGRAVITY_CONVERSATION_ID", conv_id),
             )
             if not val
         ]
-        print(
-            f"Cannot auto-pin Antigravity conversation: missing {', '.join(missing)}.",
-            file=sys.stderr,
+        return 0, None, f"Missing environment variable(s): {', '.join(missing)}."
+
+    url = f"http://{addr}/product.v1.ConversationService/{method}"
+    req = urllib.request.Request(
+        url,
+        data=json.dumps(payload).encode("utf-8"),
+        headers={
+            "Content-Type": "application/json",
+            "Connect-Protocol-Version": "1",
+            "x-antigravity-csrf-token": csrf,
+        },
+        method="POST",
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=5) as resp:
+            raw = resp.read().decode("utf-8", errors="replace").strip()
+            parsed = json.loads(raw) if raw else {}
+            return resp.status, parsed, ""
+    except urllib.error.HTTPError as exc:
+        err_body = exc.read().decode("utf-8", errors="replace") if exc.fp else ""
+        detail = err_body or str(exc.reason)
+        msg = f"Antigravity ConversationService HTTP {exc.code}: {detail}"
+        if exc.code == 403 or "not allowed for HTTP" in detail:
+            msg = f"{msg}\n{ANTIGRAVITY_SANDBOX_HINT}"
+        return exc.code, None, msg
+    except urllib.error.URLError as exc:
+        return 0, None, f"Antigravity ConversationService unreachable ({exc.reason}).\n{ANTIGRAVITY_SANDBOX_HINT}"
+
+
+def _run_git(cwd: Path, git_args: list[str]) -> subprocess.CompletedProcess[str] | None:
+    try:
+        return subprocess.run(
+            ["git", "-C", str(cwd), *git_args],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=5,
         )
+    except (OSError, subprocess.SubprocessError):
+        return None
+
+
+def _parse_worktree_porcelain(output: str) -> list[dict[str, str]]:
+    entries: list[dict[str, str]] = []
+    current: dict[str, str] = {}
+    for raw_line in output.splitlines():
+        line = raw_line.strip()
+        if not line:
+            if current:
+                entries.append(current)
+                current = {}
+            continue
+        if line.startswith("worktree "):
+            current["path"] = line[len("worktree ") :].strip()
+        elif line.startswith("HEAD "):
+            current["head"] = line[len("HEAD ") :].strip()
+        elif line.startswith("branch "):
+            branch_ref = line[len("branch ") :].strip()
+            current["branch"] = branch_ref.removeprefix("refs/heads/")
+        elif line == "bare":
+            current["bare"] = "true"
+        elif line == "detached":
+            current["detached"] = "true"
+    if current:
+        entries.append(current)
+    return entries
+
+
+def _allocate_thread_id(threads_data: dict[str, Any]) -> str:
+    seq = int(threads_data.get("next_seq", 1))
+    threads_data["next_seq"] = seq + 1
+    return f"T-{seq:03d}"
+
+
+def _sync_git_worktrees(
+    root: Path,
+    project: dict[str, Any],
+    threads_data: dict[str, Any],
+) -> tuple[int, int, str]:
+    res = _run_git(root, ["worktree", "list", "--porcelain"])
+    if res is None or res.returncode != 0:
+        return 0, 0, "not a git repo"
+
+    entries = _parse_worktree_porcelain(res.stdout)
+    root_resolved = root.resolve()
+    threads = threads_data.setdefault("threads", [])
+    now = utc_now_iso()
+    added = 0
+    updated = 0
+
+    for idx, entry in enumerate(entries):
+        if entry.get("bare") == "true" or "path" not in entry:
+            continue
+        wt_path = Path(entry["path"]).resolve()
+        # Skip the primary repository root worktree (first entry or matching root).
+        if idx == 0 or wt_path == root_resolved:
+            continue
+
+        branch = entry.get("branch") or f"detached@{(entry.get('head') or '')[:7]}"
+        log_res = _run_git(wt_path, ["log", "-1", "--format=%h %s"])
+        last_commit = log_res.stdout.strip() if log_res and log_res.returncode == 0 else ""
+        st_res = _run_git(wt_path, ["status", "--porcelain"])
+        dirty_lines = [ln for ln in (st_res.stdout.splitlines() if st_res and st_res.returncode == 0 else []) if ln.strip()]
+        dirty_count = len(dirty_lines)
+
+        state_note = f"{dirty_count} uncommitted" if dirty_count > 0 else "clean"
+        summary_parts = [p for p in (last_commit, f"({state_note})") if p]
+        summary = " ".join(summary_parts)
+
+        wt_key = str(wt_path)
+        existing = None
+        for t in threads:
+            if t.get("origin") == "git-worktree" and (
+                t.get("harness_thread_id") == wt_key or t.get("scope") == branch
+            ):
+                existing = t
+                break
+
+        inferred_status = "active" if dirty_count > 0 else "waiting"
+        if existing is not None:
+            if dirty_count == 0 and existing.get("status") in ("done", "archived", "review"):
+                inferred_status = existing["status"]
+            existing["title"] = branch
+            existing["harness_thread_id"] = wt_key
+            existing["scope"] = branch
+            existing["workspace"] = "worktree"
+            existing["status"] = inferred_status
+            existing["summary"] = summary
+            existing["updated_at"] = now
+            updated += 1
+        else:
+            tid = _allocate_thread_id(threads_data)
+            threads.append(
+                {
+                    "id": tid,
+                    "title": branch,
+                    "icon": "🌿",
+                    "status": inferred_status,
+                    "pinned": False,
+                    "origin": "git-worktree",
+                    "harness": project.get("harness", "generic"),
+                    "harness_thread_id": wt_key,
+                    "workspace": "worktree",
+                    "scope": branch,
+                    "summary": summary,
+                    "created_at": now,
+                    "updated_at": now,
+                }
+            )
+            added += 1
+
+    return added, updated, f"git worktrees: {added} added, {updated} updated"
+
+
+def _sync_antigravity(
+    root: Path,
+    project: dict[str, Any],
+    threads_data: dict[str, Any],
+    project_id: str,
+    include_archived: bool,
+    limit: int,
+) -> tuple[int, int, str, bool]:
+    req_body: dict[str, Any] = {
+        "pageSize": limit,
+        "includeArchived": bool(include_archived),
+    }
+    pid = (project_id or os.environ.get("ANTIGRAVITY_PROJECT_ID", "")).strip()
+    if pid:
+        req_body["projectId"] = pid
+
+    _, resp_data, err = _antigravity_post("ListConversations", req_body)
+    if err or resp_data is None:
+        return 0, 0, err or "Failed to list Antigravity conversations.", False
+
+    self_ids = {
+        cid
+        for cid in (
+            os.environ.get("ANTIGRAVITY_CONVERSATION_ID", "").strip(),
+            str(project.get("coordinator_id") or "").strip(),
+        )
+        if cid
+    }
+    threads = threads_data.setdefault("threads", [])
+    now = utc_now_iso()
+    added = 0
+    updated = 0
+
+    for conv in resp_data.get("conversations", []):
+        cid = str(conv.get("id") or "").strip()
+        if not cid or cid in self_ids:
+            continue
+        annotations = conv.get("annotations") or {}
+        state = conv.get("state") or {}
+        raw_title = str(annotations.get("title") or state.get("summary") or cid).strip()
+        raw_summary = str(state.get("summary") or "").strip()
+        run_state = str(state.get("runState") or "")
+        archived = bool(annotations.get("archived"))
+        pinned = bool(annotations.get("pinned"))
+        update_time = str(state.get("updateTime") or now)
+
+        if archived:
+            mapped_status = "archived"
+        elif run_state in ("RUN_STATE_RUNNING", "RUN_STATE_CANCELLING"):
+            mapped_status = "running"
+        else:
+            mapped_status = "waiting"
+
+        existing = None
+        for t in threads:
+            if t.get("harness_thread_id") == cid:
+                existing = t
+                break
+
+        if existing is not None:
+            if existing.get("origin") == "sidebar-sync":
+                if mapped_status == "waiting" and existing.get("status") in ("done", "review", "blocked"):
+                    mapped_status = existing["status"]
+                existing["title"] = raw_title
+                existing["summary"] = raw_summary
+                existing["pinned"] = pinned
+                existing["status"] = mapped_status
+                existing["updated_at"] = update_time
+            else:
+                # Preserve curated title/summary on hub-managed threads; only refresh live run state.
+                if mapped_status == "waiting" and existing.get("status") in ("done", "review", "blocked"):
+                    mapped_status = existing["status"]
+                existing["status"] = mapped_status
+                existing["updated_at"] = update_time
+            updated += 1
+        else:
+            tid = _allocate_thread_id(threads_data)
+            threads.append(
+                {
+                    "id": tid,
+                    "title": raw_title,
+                    "icon": "💬",
+                    "status": mapped_status,
+                    "pinned": pinned,
+                    "origin": "sidebar-sync",
+                    "harness": "antigravity",
+                    "harness_thread_id": cid,
+                    "workspace": "sidebar",
+                    "scope": "sidebar-conversation",
+                    "summary": raw_summary,
+                    "created_at": update_time,
+                    "updated_at": update_time,
+                }
+            )
+            added += 1
+
+    return added, updated, f"antigravity sidebar: {added} added, {updated} updated", True
+
+
+HARNESS_SYNC_PROVIDERS = {
+    "antigravity": _sync_antigravity,
+}
+
+
+def cmd_sync(args: argparse.Namespace) -> int:
+    root = Path(args.root).resolve()
+    project, threads_data = ensure_initialized(root)
+    harness = project.get("harness") or detect_harness("auto")
+    sources = args.sources
+
+    run_git = sources in ("auto", "git", "all")
+    run_harness = sources in ("auto", "harness", "all")
+
+    notes: list[str] = []
+    any_change = False
+    harness_failed = False
+
+    if run_git:
+        g_add, g_upd, g_msg = _sync_git_worktrees(root, project, threads_data)
+        notes.append(g_msg)
+        if g_add or g_upd:
+            any_change = True
+
+    if run_harness:
+        provider = HARNESS_SYNC_PROVIDERS.get(harness)
+        if provider is None:
+            notes.append(f"{harness} sidebar: no native session-list API (git worktree sync active)")
+        else:
+            h_add, h_upd, h_msg, ok = provider(
+                root,
+                project,
+                threads_data,
+                args.project_id,
+                args.include_archived,
+                args.limit,
+            )
+            if ok:
+                notes.append(h_msg)
+                if h_add or h_upd:
+                    any_change = True
+            else:
+                harness_failed = True
+                print(f"Warning ({harness} sync): {h_msg}", file=sys.stderr)
+
+    sdir = state_dir(root)
+    if any_change or not (sdir / "DASHBOARD.md").exists():
+        project["updated_at"] = utc_now_iso()
+        atomic_write_json(sdir / "threads.json", threads_data)
+        atomic_write_json(sdir / "project.json", project)
+        regenerate_dashboards(root, project, threads_data)
+
+    print("Sync complete — " + " | ".join(notes))
+    if harness_failed and sources == "harness":
+        return 1
+    return 0
+
+
+def _pin_antigravity_impl(root: Path, title_override: str, conversation_id: str) -> int:
+    addr = os.environ.get("ANTIGRAVITY_LS_ADDRESS", "").strip()
+    csrf = os.environ.get("ANTIGRAVITY_CSRF_TOKEN", "").strip()
+    conv_id = (conversation_id or os.environ.get("ANTIGRAVITY_CONVERSATION_ID", "")).strip()
+    missing = [
+        name
+        for name, val in (
+            ("ANTIGRAVITY_LS_ADDRESS", addr),
+            ("ANTIGRAVITY_CSRF_TOKEN", csrf),
+            ("ANTIGRAVITY_CONVERSATION_ID", conv_id),
+        )
+        if not val
+    ]
+    if missing:
+        print(f"Cannot auto-pin Antigravity conversation: missing {', '.join(missing)}.", file=sys.stderr)
         return 1
 
-    root = Path(args.root).resolve()
-    title = args.title
+    title = title_override
     if not title:
         proj_path = state_dir(root) / "project.json"
         if proj_path.exists():
@@ -937,31 +1276,35 @@ def cmd_pin_antigravity(args: argparse.Namespace) -> int:
             "tags": ["one-chat-project", "coordinator"],
         },
     }
-    url = f"http://{addr}/product.v1.ConversationService/UpdateConversation"
-    req = urllib.request.Request(
-        url,
-        data=json.dumps(payload).encode("utf-8"),
-        headers={
-            "Content-Type": "application/json",
-            "Connect-Protocol-Version": "1",
-            "x-antigravity-csrf-token": csrf,
-        },
-        method="POST",
-    )
-    try:
-        with urllib.request.urlopen(req, timeout=5) as resp:
-            body = resp.read().decode("utf-8", errors="replace")
-            print(f"Pinned & titled Antigravity hub: '{title}' (HTTP {resp.status})")
-            if body.strip():
-                print(body.strip())
-            return 0
-    except urllib.error.HTTPError as exc:
-        err_body = exc.read().decode("utf-8", errors="replace") if exc.fp else ""
-        print(f"Antigravity ConversationService HTTP {exc.code}: {err_body or exc.reason}", file=sys.stderr)
+    status, _, err = _antigravity_post("UpdateConversation", payload)
+    if err:
+        print(err, file=sys.stderr)
         return 1
-    except urllib.error.URLError as exc:
-        print(f"Antigravity ConversationService unreachable ({exc.reason}).", file=sys.stderr)
-        return 1
+
+    print(f"Pinned & titled Antigravity hub: '{title}' (HTTP {status})")
+    return 0
+
+
+def cmd_pin(args: argparse.Namespace) -> int:
+    root = Path(args.root).resolve()
+    proj_path = state_dir(root) / "project.json"
+    project = read_json(proj_path) if proj_path.exists() else {}
+    harness = project.get("harness") or detect_harness("auto")
+
+    if harness == "antigravity":
+        return _pin_antigravity_impl(root, args.title, args.conversation_id)
+
+    icon = project.get("icon", "🧭")
+    name = project.get("name", root.name)
+    banner = args.title or f"{icon} {name} — Hub ({harness})"
+    print(f"Cockpit Banner: {banner}")
+    print(f"Note: '{harness}' has no native chat-pinning API; use this banner & .one-chat/dashboard.html.")
+    return 0
+
+
+def cmd_pin_antigravity(args: argparse.Namespace) -> int:
+    root = Path(args.root).resolve()
+    return _pin_antigravity_impl(root, args.title, args.conversation_id)
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -1021,7 +1364,21 @@ def build_parser() -> argparse.ArgumentParser:
     p_dash.add_argument("--open", action="store_true", help="Open dashboard.html in default browser")
     p_dash.set_defaults(func=cmd_dashboard)
 
-    p_pin = sub.add_parser("pin-antigravity", help="Pin, star, and title the active Antigravity hub")
+    p_sync = sub.add_parser("sync", help="Discover git worktrees and native harness sessions")
+    p_sync.add_argument("--root", default=".", help="Project root directory")
+    p_sync.add_argument("--sources", default="auto", choices=("auto", "git", "harness", "all"))
+    p_sync.add_argument("--project-id", default="", help="Harness project ID override")
+    p_sync.add_argument("--include-archived", action="store_true", help="Include archived sessions")
+    p_sync.add_argument("--limit", type=int, default=50, help="Max sessions to fetch")
+    p_sync.set_defaults(func=cmd_sync)
+
+    p_pin_uni = sub.add_parser("pin", help="Pin/title hub where supported or print cockpit banner")
+    p_pin_uni.add_argument("--root", default=".", help="Project root directory")
+    p_pin_uni.add_argument("--title", default="", help="Override hub title or banner")
+    p_pin_uni.add_argument("--conversation-id", default="", help="Override conversation ID")
+    p_pin_uni.set_defaults(func=cmd_pin)
+
+    p_pin = sub.add_parser("pin-antigravity", help="Alias for pin on Antigravity")
     p_pin.add_argument("--root", default=".", help="Project root directory")
     p_pin.add_argument("--title", default="", help="Override conversation title")
     p_pin.add_argument("--conversation-id", default="", help="Override ANTIGRAVITY_CONVERSATION_ID")

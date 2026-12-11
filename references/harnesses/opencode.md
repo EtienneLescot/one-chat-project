@@ -4,13 +4,21 @@ OpenCode discovers skills from `.agents/skills/`, `.opencode/skills/`, and
 `~/.config/opencode/skills/`, and supports isolated subagent execution via its
 native subagent / `task` delegation and forked contexts (`context: fork`).
 
-## 1. Hub Identity & Ergonomics
+## 1. Hub Identity, Sync & Ergonomics
 
 OpenCode does not currently offer a programmatic API to pin a session in the UI.
-- Initialize `.one-chat/` with `python scripts/hub.py init --name "<Project>" --harness opencode`.
+- Initialize, emit the cockpit banner, and discover active git worktrees with:
+  ```bash
+  python "<skill-dir>/scripts/hub.py" init --root "<project-root>" --name "<Project>" --harness opencode
+  python "<skill-dir>/scripts/hub.py" pin --root "<project-root>"
+  python "<skill-dir>/scripts/hub.py" sync --root "<project-root>"
+  ```
 - Surface a compact status header (`🧭 <Project> — Hub`) and keep
   `.one-chat/DASHBOARD.md` + `.one-chat/dashboard.html` up to date so the user
   can open the visual cockpit in a browser anytime.
+- For pre-existing work created outside the Hub, `hub.py sync` surfaces active
+  git worktrees and uncommitted branch state; offer to adopt any active branch
+  into a fresh subagent thread.
 
 ## 2. Spawning & Managing Threads
 

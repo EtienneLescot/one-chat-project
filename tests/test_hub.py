@@ -1,9 +1,11 @@
 import io
 import json
 import os
+import subprocess
 import sys
 import tempfile
 import unittest
+import urllib.error
 from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 from unittest import mock
@@ -255,6 +257,207 @@ class HubTests(unittest.TestCase):
             self.assertTrue(body["annotations"]["starred"])
             self.assertEqual(body["annotations"]["title"], "🧭 PinApp — Hub")
             self.assertEqual(body["annotations"]["tags"], ["one-chat-project", "coordinator"])
+
+    def test_sync_git_worktrees_real_repo(self) -> None:
+        with tempfile.TemporaryDirectory() as parent:
+            repo = Path(parent) / "repo"
+            wt_dir = Path(parent) / "wt-perf"
+            repo.mkdir()
+
+            def git(cwd: Path, *args: str) -> None:
+                res = subprocess.run(
+                    ["git", "-C", str(cwd), *args],
+                    capture_output=True,
+                    text=True,
+                    encoding="utf-8",
+                    errors="replace",
+                )
+                self.assertEqual(res.returncode, 0, f"git {' '.join(args)} failed: {res.stderr}")
+
+            git(repo, "init", "-b", "main")
+            git(repo, "config", "user.name", "Test User")
+            git(repo, "config", "user.email", "test@example.com")
+            (repo / "README.md").write_text("hello\n", encoding="utf-8")
+            git(repo, "add", "README.md")
+            git(repo, "commit", "-m", "Initial commit")
+            git(repo, "worktree", "add", str(wt_dir), "-b", "feat/perf-3d")
+            (wt_dir / "shader.hlsl").write_text("// WIP\n", encoding="utf-8")
+
+            run_hub(["init", "--root", str(repo), "--name", "PlanetEngine", "--harness", "codex"])
+            code, out, err = run_hub(["sync", "--root", str(repo), "--sources", "git"])
+            self.assertEqual(code, 0, err)
+            self.assertIn("1 added", out)
+
+            threads_data = json.loads((repo / ".one-chat" / "threads.json").read_text(encoding="utf-8"))
+            self.assertEqual(len(threads_data["threads"]), 1)
+            t1 = threads_data["threads"][0]
+            self.assertEqual(t1["id"], "T-001")
+            self.assertEqual(t1["origin"], "git-worktree")
+            self.assertEqual(t1["icon"], "🌿")
+            self.assertEqual(t1["status"], "active")
+            self.assertEqual(t1["scope"], "feat/perf-3d")
+            self.assertIn("1 uncommitted", t1["summary"])
+
+            # Re-sync must update idempotently without duplicating.
+            code2, out2, err2 = run_hub(["sync", "--root", str(repo), "--sources", "git"])
+            self.assertEqual(code2, 0, err2)
+            self.assertIn("0 added, 1 updated", out2)
+            threads_data2 = json.loads((repo / ".one-chat" / "threads.json").read_text(encoding="utf-8"))
+            self.assertEqual(len(threads_data2["threads"]), 1)
+
+    def test_sync_antigravity_mock_and_sandbox_graceful_fallback(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            run_hub(
+                [
+                    "init",
+                    "--root",
+                    tmp,
+                    "--name",
+                    "SyncApp",
+                    "--harness",
+                    "antigravity",
+                    "--coordinator-id",
+                    "coord-self",
+                ]
+            )
+
+            class MockListResp:
+                status = 200
+
+                def __enter__(self) -> "MockListResp":
+                    return self
+
+                def __exit__(self, *args: object) -> None:
+                    return None
+
+                def read(self) -> bytes:
+                    payload = {
+                        "conversations": [
+                            {
+                                "id": "coord-self",
+                                "annotations": {"title": "Hub"},
+                                "state": {"summary": "Self", "runState": "RUN_STATE_RUNNING"},
+                            },
+                            {
+                                "id": "conv-3d",
+                                "annotations": {"title": "3D Perf", "pinned": True},
+                                "state": {
+                                    "summary": "Optimizing HLSL shaders",
+                                    "runState": "RUN_STATE_RUNNING",
+                                    "updateTime": "2026-12-11T12:00:00Z",
+                                },
+                            },
+                            {
+                                "id": "conv-old",
+                                "annotations": {"archived": True},
+                                "state": {"summary": "Old migration", "runState": "RUN_STATE_IDLE"},
+                            },
+                        ]
+                    }
+                    return json.dumps(payload).encode("utf-8")
+
+            with mock.patch("urllib.request.urlopen", return_value=MockListResp()):
+                code, out, err = run_hub(
+                    ["sync", "--root", tmp, "--sources", "harness"],
+                    env_overrides={
+                        "ANTIGRAVITY_LS_ADDRESS": "127.0.0.1:53671",
+                        "ANTIGRAVITY_CSRF_TOKEN": "tok",
+                        "ANTIGRAVITY_PROJECT_ID": "proj-1",
+                        "ANTIGRAVITY_CONVERSATION_ID": "coord-self",
+                    },
+                )
+                self.assertEqual(code, 0, err)
+                self.assertIn("2 added", out)
+
+                # Re-sync must not duplicate.
+                code2, out2, _ = run_hub(
+                    ["sync", "--root", tmp, "--sources", "harness"],
+                    env_overrides={
+                        "ANTIGRAVITY_LS_ADDRESS": "127.0.0.1:53671",
+                        "ANTIGRAVITY_CSRF_TOKEN": "tok",
+                        "ANTIGRAVITY_PROJECT_ID": "proj-1",
+                        "ANTIGRAVITY_CONVERSATION_ID": "coord-self",
+                    },
+                )
+                self.assertEqual(code2, 0)
+                self.assertIn("0 added, 2 updated", out2)
+
+            threads = json.loads((Path(tmp) / ".one-chat" / "threads.json").read_text(encoding="utf-8"))["threads"]
+            self.assertEqual(len(threads), 2)
+            self.assertEqual(threads[0]["harness_thread_id"], "conv-3d")
+            self.assertEqual(threads[0]["status"], "running")
+            self.assertEqual(threads[0]["origin"], "sidebar-sync")
+            self.assertEqual(threads[1]["status"], "archived")
+
+            html_text = (Path(tmp) / ".one-chat" / "dashboard.html").read_text(encoding="utf-8")
+            self.assertIn("conversation://conv-3d", html_text)
+            self.assertIn("💬 Observed", html_text)
+
+            # Now simulate Terminal Sandbox HTTP 403 error.
+            def raise_403(req: object, timeout: int = 5) -> None:
+                raise urllib.error.HTTPError(
+                    req.full_url,
+                    403,
+                    "Forbidden",
+                    hdrs=None,
+                    fp=io.BytesIO(b"Port 53671 not allowed for HTTP"),
+                )
+
+            with mock.patch("urllib.request.urlopen", side_effect=raise_403):
+                c_hard, _, e_hard = run_hub(
+                    ["sync", "--root", tmp, "--sources", "harness"],
+                    env_overrides={
+                        "ANTIGRAVITY_LS_ADDRESS": "127.0.0.1:53671",
+                        "ANTIGRAVITY_CSRF_TOKEN": "tok",
+                    },
+                )
+                self.assertEqual(c_hard, 1)
+                self.assertIn("Sandbox Mode", e_hard)
+                self.assertIn("@mention", e_hard)
+
+                # In --sources auto mode, git sync keeps working and command exits 0 cleanly.
+                c_auto, out_auto, e_auto = run_hub(
+                    ["sync", "--root", tmp, "--sources", "auto"],
+                    env_overrides={
+                        "ANTIGRAVITY_LS_ADDRESS": "127.0.0.1:53671",
+                        "ANTIGRAVITY_CSRF_TOKEN": "tok",
+                    },
+                )
+                self.assertEqual(c_auto, 0)
+                self.assertIn("Sandbox Mode", e_auto)
+                self.assertIn("Sync complete", out_auto)
+
+    def test_pin_universal_dispatch(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            run_hub(["init", "--root", tmp, "--name", "CodexRepo", "--harness", "codex"])
+            code_codex, out_codex, err_codex = run_hub(["pin", "--root", tmp])
+            self.assertEqual(code_codex, 0, err_codex)
+            self.assertIn("Cockpit Banner", out_codex)
+            self.assertIn("CodexRepo", out_codex)
+
+            run_hub(["init", "--root", tmp, "--name", "AgyRepo", "--harness", "antigravity"])
+
+            def raise_403(req: object, timeout: int = 5) -> None:
+                raise urllib.error.HTTPError(
+                    req.full_url,
+                    403,
+                    "Forbidden",
+                    hdrs=None,
+                    fp=io.BytesIO(b"Port 53671 not allowed for HTTP"),
+                )
+
+            with mock.patch("urllib.request.urlopen", side_effect=raise_403):
+                code_agy, _, err_agy = run_hub(
+                    ["pin", "--root", tmp],
+                    env_overrides={
+                        "ANTIGRAVITY_LS_ADDRESS": "127.0.0.1:53671",
+                        "ANTIGRAVITY_CSRF_TOKEN": "tok",
+                        "ANTIGRAVITY_CONVERSATION_ID": "conv-1",
+                    },
+                )
+                self.assertEqual(code_agy, 1)
+                self.assertIn("Sandbox Mode", err_agy)
+                self.assertIn("@mention", err_agy)
 
 
 if __name__ == "__main__":

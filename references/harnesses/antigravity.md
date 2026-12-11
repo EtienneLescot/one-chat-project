@@ -2,29 +2,49 @@
 
 Antigravity provides native background subagents, workspace isolation, reactive
 wakeups, clickable `conversation://<id>` deep links, and a local
-`ConversationService` HTTP API for pinning and titling conversations.
+`ConversationService` HTTP API for pinning and listing project conversations.
 
-## 1. Auto-Pin, Star & Icon Title for the Hub
+## 1. Auto-Pin, Star, Icon Title & Sync
 
-On bootstrap (first turn in a project), run:
+On bootstrap (first turn in a project), run using the skill's `scripts/hub.py`:
 
 ```bash
-python scripts/hub.py pin-antigravity
+python "<skill-dir>/scripts/hub.py" pin --root "<project-root>"
+python "<skill-dir>/scripts/hub.py" sync --root "<project-root>"
 ```
 
-This reads `ANTIGRAVITY_LS_ADDRESS`, `ANTIGRAVITY_CSRF_TOKEN`, and
-`ANTIGRAVITY_CONVERSATION_ID` from the shell environment and calls
-`ConversationService/UpdateConversation` to set:
-- `title`: `"🧭 <Project Name> — Hub"`
-- `pinned`: `true`
-- `starred`: `true`
-- `tags`: `["one-chat-project", "coordinator"]`
+- `pin` calls `ConversationService/UpdateConversation` (via
+  `ANTIGRAVITY_LS_ADDRESS`, `ANTIGRAVITY_CSRF_TOKEN`,
+  `ANTIGRAVITY_CONVERSATION_ID`) to set `title: "🧭 <Project Name> — Hub"`,
+  `pinned: true`, `starred: true`, and `tags: ["one-chat-project", "coordinator"]`.
+- `sync` discovers both **git worktrees** (`git worktree list`) and **existing
+  Antigravity sidebar conversations** (`ConversationService/ListConversations`
+  scoped to `$ANTIGRAVITY_PROJECT_ID`), recording their live `RUNNING`/`IDLE`
+  status, summary, and `conversation://<id>` link.
 
-If the terminal sandbox blocks `127.0.0.1` HTTP requests, run that single command
-outside the sandbox (or ask the user once) — never fail the workflow if pinning
-is unavailable.
+## 2. Sandbox & Pre-Existing Conversations (Important)
 
-## 2. Spawning & Resuming Threads
+- **If `ConversationService` returns `HTTP 403` (*Port ... not allowed for HTTP*)**:
+  Antigravity's Terminal Sandbox proxy blocks local HTTP calls to the language
+  server (`127.0.0.1`).
+  - Give the user the exact 1-line fix: **Project Settings → Sandbox Mode → Off**
+    (or rerun the single `pin`/`sync` command outside the sandbox if prompted)
+    to unlock auto-pinning and live sidebar conversation sync.
+  - Note that `hub.py sync --sources auto` still succeeds on git worktrees even
+    when the sidebar API is sandbox-blocked.
+- **Importing context from an existing chat**:
+  - **NEVER** tell the user to manually copy-paste a conversation summary.
+  - Always tell them to use Antigravity's native **`@` mention** (`@<conversation-name>`)
+    directly in this Hub chat — it attaches the other conversation's context in
+    one click, even with Sandbox Mode enabled.
+- **Control boundary**:
+  - `ConversationService` has no `SendMessage` method, so pre-existing sidebar
+    chats (`origin: "sidebar-sync"`) are **observed-only** (title, status,
+    summary, `conversation://` link).
+  - Threads spawned by this Hub via `invoke_subagent` (`origin: "managed"`) have
+    **full bidirectional orchestration** (`send_message`, wakeups, isolation).
+
+## 3. Spawning & Resuming Hub Threads
 
 - **New thread (`invoke_subagent`)**:
   - Use `TypeName: "self"` for general coding/research, `"research"` for
@@ -34,21 +54,20 @@ is unavailable.
     - `"inherit"` for read-only research, planning, or reviews.
     - `"share"` (preferred) or `"branch"` whenever parallel threads edit files
       concurrently.
-  - Save the returned `conversationId` as `--harness-id` in `scripts/hub.py thread-add`.
+  - Save the returned `conversationId` as `--harness-id` in `hub.py thread-add`.
   - After launching background subagents, stop calling tools if you have no
     other local coordination work — Antigravity wakes you up automatically when
     a subagent finishes.
 - **Resume existing thread (`send_message`)**:
-  - When a follow-up belongs to an existing `waiting` / `active` thread, call
-    `send_message(Recipient="<conversationId>", Message="...")` instead of
-    spawning a duplicate subagent.
-  - Update the thread status to `running` via `hub.py thread-update`.
+  - When a follow-up belongs to an existing `managed` `waiting`/`active` thread,
+    call `send_message(Recipient="<conversationId>", Message="...")` instead of
+    spawning a duplicate subagent, and set status back to `running`.
 - **Inspect or clean up (`manage_subagents`)**:
   - Use `manage_subagents(Action="list")` to check live subagent states.
   - Only `kill` a subagent after its branch/edits are merged or integrated and
     the thread is marked `done` or `archived`.
 
-## 3. Clickable Thread Links in Replies
+## 4. Clickable Thread Links in Replies
 
 Always format Antigravity thread references as clickable links so the user can
 open any sub-conversation in one click:
@@ -57,7 +76,7 @@ open any sub-conversation in one click:
 - 🔄 **T-001** — [Auth Token Fixer](conversation://1234abcd-...) (`share` · `src/auth/`)
 ```
 
-## 4. Escalation Options
+## 5. Escalation Options
 
 - **Large structured fan-out** (e.g. reviewing/migrating 10+ files uniformly):
   Use `run_workflow` (`parallel()` / `pipeline()`) and log the workflow as a

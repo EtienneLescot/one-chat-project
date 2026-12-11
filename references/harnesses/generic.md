@@ -3,15 +3,23 @@
 Use this adapter for any Agent Skills-compatible environment that does not match
 one of the specialized adapters.
 
-## 1. Initialize & Track
+## 1. Initialize, Pin & Sync
 
 ```bash
-python scripts/hub.py init --name "<Project Name>" --harness generic
+python "<skill-dir>/scripts/hub.py" init --root "<project-root>" --name "<Project Name>" --harness generic
+python "<skill-dir>/scripts/hub.py" pin --root "<project-root>"
+python "<skill-dir>/scripts/hub.py" sync --root "<project-root>"
 ```
 
 (If Python is not installed, create `.one-chat/project.json`,
 `.one-chat/threads.json`, `.one-chat/MEMORY.md`, and `.one-chat/DASHBOARD.md`
 directly using [../state-schema.md](../state-schema.md).)
+
+`hub.py sync` works across every git-backed harness by discovering secondary
+`git worktree` checkouts and uncommitted branch activity as observed threads. If
+the user asks about work started in a prior standalone chat, report what `sync`
+and `git status` show and offer to adopt that workstream into a managed Hub
+thread (or use the host tool's native session-reference feature if available).
 
 ## 2. Delegation Strategy
 
