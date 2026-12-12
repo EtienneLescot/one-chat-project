@@ -11,12 +11,19 @@ import os
 import re
 import subprocess
 import sys
-import tempfile
+import sqlite3
+import uuid
 import urllib.error
 import urllib.request
 import webbrowser
+from contextlib import nullcontext
 from pathlib import Path
 from typing import Any
+
+import project_context
+import projects
+import steering
+from state_store import atomic_write_text, transaction
 
 # Ensure emojis and UTF-8 text work cleanly on Windows PowerShell / cp1252 consoles.
 for _stream in (sys.stdout, sys.stderr):
@@ -26,7 +33,6 @@ for _stream in (sys.stdout, sys.stderr):
         except Exception:
             pass
 
-STATE_DIR_NAME = ".one-chat"
 SCHEMA_VERSION = 1
 
 VALID_STATUSES = (
@@ -55,9 +61,8 @@ ORIGIN_BADGES = {
 }
 
 ANTIGRAVITY_SANDBOX_HINT = (
-    "Hint: Antigravity Terminal Sandbox is blocking local ConversationService calls. "
-    "Disable Sandbox Mode in Antigravity Project Settings to enable auto-pinning & sidebar sync, "
-    "or attach an existing conversation in chat using @mention."
+    "Hint: Antigravity Sandbox Mode can restrict local ConversationService calls. "
+    "Use @mention to attach an existing conversation or sync Git worktrees separately."
 )
 
 MEMORY_SECTIONS = {
@@ -76,27 +81,6 @@ def today_str() -> str:
     return dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%d")
 
 
-def state_dir(root: Path) -> Path:
-    return root / STATE_DIR_NAME
-
-
-def atomic_write_text(path: Path, content: str) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    fd, tmp_name = tempfile.mkstemp(prefix=".tmp-", suffix=path.suffix, dir=str(path.parent))
-    tmp_path = Path(tmp_name)
-    try:
-        with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as f:
-            f.write(content)
-        os.replace(tmp_path, path)
-    except Exception:
-        if tmp_path.exists():
-            try:
-                tmp_path.unlink()
-            except OSError:
-                pass
-        raise
-
-
 def atomic_write_json(path: Path, data: Any) -> None:
     atomic_write_text(path, json.dumps(data, indent=2, ensure_ascii=False) + "\n")
 
@@ -111,7 +95,7 @@ def detect_harness(requested: str) -> str:
         return requested
     if os.environ.get("ANTIGRAVITY_LS_ADDRESS") or os.environ.get("ANTIGRAVITY_CONVERSATION_ID"):
         return "antigravity"
-    if os.environ.get("CODEX_HOME") or os.environ.get("CODEX_SANDBOX"):
+    if os.environ.get("CODEX_HOME") or os.environ.get("CODEX_SANDBOX") or os.environ.get("CODEX_THREAD_ID"):
         return "codex"
     if os.environ.get("OPENCODE") or os.environ.get("OPENCODE_CONFIG"):
         return "opencode"
@@ -128,22 +112,21 @@ def default_memory_markdown(project_name: str, icon: str) -> str:
     return "\n".join(lines)
 
 
-def ensure_initialized(root: Path) -> tuple[dict[str, Any], dict[str, Any]]:
-    sdir = state_dir(root)
+def ensure_initialized(sdir: Path) -> tuple[dict[str, Any], dict[str, Any]]:
     proj_path = sdir / "project.json"
     threads_path = sdir / "threads.json"
     if not proj_path.exists() or not threads_path.exists():
         raise FileNotFoundError(
-            f"Project hub is not initialized in {sdir}. Run `hub.py init --name \"<Project>\"` first."
+            f"Project hub is not initialized in {sdir}. Check the target or initialize it first."
         )
     return read_json(proj_path), read_json(threads_path)
 
 
 def sort_threads(threads: list[dict[str, Any]]) -> list[dict[str, Any]]:
     order = {
-        "running": 0,
-        "blocked": 1,
-        "review": 2,
+        "blocked": 0,
+        "review": 1,
+        "running": 2,
         "active": 3,
         "waiting": 4,
         "done": 5,
@@ -159,16 +142,26 @@ def sort_threads(threads: list[dict[str, Any]]) -> list[dict[str, Any]]:
     )
 
 
-def format_thread_link(thread: dict[str, Any], project_harness: str) -> str:
-    title = thread.get("title", "Untitled")
+def thread_uri(thread: dict[str, Any], project_harness: str) -> str:
     tid = thread.get("harness_thread_id") or ""
     harness = thread.get("harness") or project_harness
-    if harness == "antigravity" and tid:
-        return f"[{title}](conversation://{tid})"
-    return title
+    if thread.get("origin") == "git-worktree":
+        return ""
+    if harness == "antigravity" and re.fullmatch(r"[\w.-]+", tid):
+        return f"conversation://{tid}"
+    if harness == "codex" and re.fullmatch(r"[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}", tid):
+        return f"codex://threads/{tid}"
+    return ""
 
 
-def render_dashboard_markdown(project: dict[str, Any], threads_data: dict[str, Any]) -> str:
+def format_thread_link(thread: dict[str, Any], project_harness: str) -> str:
+    title = thread.get("title", "Untitled")
+    uri = thread_uri(thread, project_harness)
+    return f"[{title}]({uri})" if uri else title
+
+
+def render_dashboard_markdown(project: dict[str, Any], threads_data: dict[str, Any],
+                              resources: list[dict[str, str]]) -> str:
     name = project.get("name", "Project")
     icon = project.get("icon", "🧭")
     harness = project.get("harness", "generic")
@@ -219,6 +212,12 @@ def render_dashboard_markdown(project: dict[str, Any], threads_data: dict[str, A
                 f"| `{tid}` | {pin} | {badge_icon} {badge_label} | {ticon} {link} | `{scope}` | `{ws}` | {summary} |"
             )
 
+    if project.get("goal"):
+        lines[2:2] = [project["goal"], ""]
+    if resources:
+        lines.extend(["", "## Project library", ""])
+        for item in resources:
+            lines.append(f"- {item['title']} ({item['kind']}) — `{item['location']}`")
     lines.extend(["", "## Files", "", "- Memory: [MEMORY.md](./MEMORY.md)", "- Visual UI: [dashboard.html](./dashboard.html)", ""])
     return "\n".join(lines)
 
@@ -245,6 +244,7 @@ def render_dashboard_html(
     project: dict[str, Any],
     threads_data: dict[str, Any],
     memory_md: str,
+    resources: list[dict[str, str]],
 ) -> str:
     name = project.get("name", "Project")
     icon = project.get("icon", "🧭")
@@ -270,11 +270,10 @@ def render_dashboard_html(
         summary = t.get("summary") or "No summary yet."
         updated = t.get("updated_at") or ""
         harness_tid = t.get("harness_thread_id") or ""
-        thread_harness = t.get("harness") or harness
-
+        uri = thread_uri(t, harness)
         action_html = ""
-        if thread_harness == "antigravity" and harness_tid:
-            safe_uri = html.escape(f"conversation://{harness_tid}", quote=True)
+        if uri:
+            safe_uri = html.escape(uri, quote=True)
             action_html = f'<a class="thread-link" href="{safe_uri}">Open Conversation ↗</a>'
         elif harness_tid:
             action_html = f'<span class="meta-chip" title="Harness thread ID">{html.escape(harness_tid)}</span>'
@@ -336,6 +335,22 @@ def render_dashboard_html(
             f'<div class="memory-card"><h3>{html.escape(sec_title)}</h3>{body}</div>'
         )
     memory_html = "\n".join(memory_blocks)
+
+    library = []
+    for item in resources:
+        location = item["location"]
+        title = html.escape(item["title"])
+        if Path(location).is_absolute():
+            location = Path(location).as_uri()
+        if location.lower().startswith(("http://", "https://", "file:///")):
+            title = f'<a class="thread-link" href="{html.escape(location, quote=True)}">{title}</a>'
+        library.append(f"<li>{title} · {html.escape(item['kind'])}</li>")
+    library_html = ""
+    if library:
+        library_html = (
+            '<h2 class="section-heading">Project library</h2>'
+            f'<section class="memory-card"><ul>{"".join(library)}</ul></section>'
+        )
 
     coord_pill = (
         f'<span class="header-pill">Coordinator: <code>{html.escape(coord_id)}</code></span>'
@@ -596,6 +611,7 @@ def render_dashboard_html(
         <div class="project-icon">{html.escape(icon)}</div>
         <div>
           <h1>{html.escape(name)} — Project Cockpit</h1>
+          {html.escape(project.get("goal", ""))}
           <div class="subtitle">
             <span class="header-pill">Harness: <code>{html.escape(harness)}</code></span>
             {coord_pill}
@@ -629,6 +645,7 @@ def render_dashboard_html(
 
     <h2 class="section-heading">🧵 Sub-Conversations &amp; Threads</h2>
     {threads_section}
+    {library_html}
 
     <h2 class="section-heading">🧠 Shared Project Memory</h2>
     <section class="memory-grid">
@@ -683,51 +700,50 @@ def render_dashboard_html(
 """
 
 
-def regenerate_dashboards(root: Path, project: dict[str, Any], threads_data: dict[str, Any]) -> tuple[Path, Path]:
-    sdir = state_dir(root)
+def regenerate_dashboards(sdir: Path, project: dict[str, Any], threads_data: dict[str, Any]) -> tuple[Path, Path]:
     mem_path = sdir / "MEMORY.md"
     memory_md = mem_path.read_text(encoding="utf-8") if mem_path.exists() else ""
     md_path = sdir / "DASHBOARD.md"
     html_path = sdir / "dashboard.html"
-    atomic_write_text(md_path, render_dashboard_markdown(project, threads_data))
-    atomic_write_text(html_path, render_dashboard_html(project, threads_data, memory_md))
+    resources = project_context.load_resources(sdir)
+    atomic_write_text(md_path, render_dashboard_markdown(project, threads_data, resources))
+    atomic_write_text(html_path, render_dashboard_html(project, threads_data, memory_md, resources))
     return md_path, html_path
 
 
 def cmd_init(args: argparse.Namespace) -> int:
-    root = Path(args.root).resolve()
-    sdir = state_dir(root)
-    sdir.mkdir(parents=True, exist_ok=True)
+    sdir = args.sdir
     proj_path = sdir / "project.json"
     threads_path = sdir / "threads.json"
     mem_path = sdir / "MEMORY.md"
 
     now = utc_now_iso()
     harness = detect_harness(args.harness)
-    coord_id = args.coordinator_id or os.environ.get("ANTIGRAVITY_CONVERSATION_ID", "")
 
-    if proj_path.exists() and not args.force:
-        project = read_json(proj_path)
-        if args.name:
-            project["name"] = args.name
+    previous = read_json(proj_path) if proj_path.exists() else {}
+    if previous and not args.force:
+        project = previous.copy()
+        if project.get("coordinator_id"):
+            project.setdefault("coordinators", {})[project["harness"]] = project["coordinator_id"]
+        if args.name.strip():
+            project["name"] = args.name.strip()
         if args.icon:
             project["icon"] = args.icon
         if args.harness != "auto":
             project["harness"] = harness
-        if coord_id:
-            project["coordinator_id"] = coord_id
         project["updated_at"] = now
     else:
         project = {
             "schema_version": SCHEMA_VERSION,
-            "name": args.name or root.name,
+            "name": args.name.strip() or previous.get("name") or sdir.parent.name,
             "icon": args.icon or "🧭",
             "harness": harness,
-            "coordinator_id": coord_id,
             "created_at": now,
             "updated_at": now,
         }
 
+    project["id"] = previous.get("id") or (sdir.name if args.root is None else str(uuid.uuid4()))
+    projects.update_metadata(project, args)
     if threads_path.exists() and not args.force:
         threads_data = read_json(threads_path)
     else:
@@ -735,34 +751,54 @@ def cmd_init(args: argparse.Namespace) -> int:
 
     atomic_write_json(proj_path, project)
     atomic_write_json(threads_path, threads_data)
+    if args.force:
+        for filename in ("memory-history.json", "resources.json"):
+            if (sdir / filename).exists():
+                atomic_write_json(sdir / filename, [])
     if not mem_path.exists() or args.force:
         atomic_write_text(mem_path, default_memory_markdown(project["name"], project["icon"]))
+    elif previous.get("name") != project["name"] or previous.get("icon") != project["icon"]:
+        old_heading = default_memory_markdown(previous.get("name", ""), previous.get("icon", "🧭")).splitlines()[0]
+        contents = mem_path.read_text(encoding="utf-8")
+        if contents.startswith(old_heading + "\n"):
+            heading = default_memory_markdown(project["name"], project["icon"]).splitlines()[0]
+            atomic_write_text(mem_path, heading + contents[len(old_heading):])
 
-    md_path, html_path = regenerate_dashboards(root, project, threads_data)
+    md_path, html_path = regenerate_dashboards(sdir, project, threads_data)
     print(f"{project['icon']} Initialized One-Chat Project Hub for '{project['name']}' (harness={project['harness']})")
+    print(f"Project ID: {project['id']}")
     print(f"State: {sdir}")
     print(f"Dashboard: {md_path} | {html_path}")
     return 0
 
 
 def cmd_thread_add(args: argparse.Namespace) -> int:
-    root = Path(args.root).resolve()
-    project, threads_data = ensure_initialized(root)
-    seq = int(threads_data.get("next_seq", 1))
-    tid = f"T-{seq:03d}"
-    threads_data["next_seq"] = seq + 1
+    sdir = args.sdir
+    project, threads_data = ensure_initialized(sdir)
+    harness = project.get("harness", "generic")
+    if args.observed and not args.harness_id:
+        raise ValueError("An observed session needs its native --harness-id.")
+    if args.harness_id:
+        for existing in threads_data["threads"]:
+            if (
+                existing.get("harness", harness) == harness
+                and existing.get("harness_thread_id") == args.harness_id
+                and existing.get("origin") != "git-worktree"
+            ):
+                print(json.dumps(existing, indent=2, ensure_ascii=False))
+                return 0
 
     now = utc_now_iso()
     thread = {
-        "id": tid,
+        "id": _allocate_thread_id(threads_data),
         "title": args.title,
         "icon": args.icon,
-        "status": args.status,
+        "status": args.status or ("waiting" if args.observed else "running"),
         "pinned": bool(args.pinned),
-        "origin": "managed",
-        "harness": project.get("harness", "generic"),
+        "origin": "sidebar-sync" if args.observed else "managed",
+        "harness": harness,
         "harness_thread_id": args.harness_id or "",
-        "workspace": args.workspace,
+        "workspace": "sidebar" if args.observed else args.workspace,
         "scope": args.scope or "",
         "summary": args.summary or "",
         "created_at": now,
@@ -771,18 +807,17 @@ def cmd_thread_add(args: argparse.Namespace) -> int:
     threads_data.setdefault("threads", []).append(thread)
     project["updated_at"] = now
 
-    sdir = state_dir(root)
     atomic_write_json(sdir / "threads.json", threads_data)
     atomic_write_json(sdir / "project.json", project)
-    regenerate_dashboards(root, project, threads_data)
+    regenerate_dashboards(sdir, project, threads_data)
 
     print(json.dumps(thread, indent=2, ensure_ascii=False))
     return 0
 
 
 def cmd_thread_update(args: argparse.Namespace) -> int:
-    root = Path(args.root).resolve()
-    project, threads_data = ensure_initialized(root)
+    sdir = args.sdir
+    project, threads_data = ensure_initialized(sdir)
     target = None
     for t in threads_data.get("threads", []):
         if t.get("id") == args.id:
@@ -800,7 +835,14 @@ def cmd_thread_update(args: argparse.Namespace) -> int:
     if args.icon is not None:
         target["icon"] = args.icon
     if args.harness_id is not None:
+        if args.harness_id and any(
+            thread is not target and thread.get("harness_thread_id") == args.harness_id
+            and thread.get("harness") == project["harness"]
+            for thread in threads_data["threads"]
+        ):
+            raise ValueError("This native session is already linked to another thread.")
         target["harness_thread_id"] = args.harness_id
+        target["harness"] = project["harness"]
     if args.workspace is not None:
         target["workspace"] = args.workspace
     if args.scope is not None:
@@ -816,10 +858,9 @@ def cmd_thread_update(args: argparse.Namespace) -> int:
     target["updated_at"] = now
     project["updated_at"] = now
 
-    sdir = state_dir(root)
     atomic_write_json(sdir / "threads.json", threads_data)
     atomic_write_json(sdir / "project.json", project)
-    regenerate_dashboards(root, project, threads_data)
+    regenerate_dashboards(sdir, project, threads_data)
 
     print(json.dumps(target, indent=2, ensure_ascii=False))
     return 0
@@ -831,9 +872,8 @@ def normalize_memory_note(text: str) -> str:
 
 
 def cmd_remember(args: argparse.Namespace) -> int:
-    root = Path(args.root).resolve()
-    project, threads_data = ensure_initialized(root)
-    sdir = state_dir(root)
+    sdir = args.sdir
+    project, threads_data = ensure_initialized(sdir)
     mem_path = sdir / "MEMORY.md"
     content = (
         mem_path.read_text(encoding="utf-8")
@@ -876,18 +916,24 @@ def cmd_remember(args: argparse.Namespace) -> int:
             lines.insert(insert_at + 1, "")
 
     atomic_write_text(mem_path, "\n".join(lines).rstrip() + "\n")
-    regenerate_dashboards(root, project, threads_data)
+    project["updated_at"] = utc_now_iso()
+    atomic_write_json(sdir / "project.json", project)
+    regenerate_dashboards(sdir, project, threads_data)
     print(f"Recorded in '{heading}': {bullet}")
     return 0
 
 
 def cmd_status(args: argparse.Namespace) -> int:
-    root = Path(args.root).resolve()
-    project, threads_data = ensure_initialized(root)
+    sdir = args.sdir
+    project, threads_data = ensure_initialized(sdir)
     threads = sort_threads(threads_data.get("threads", []))
 
-    if args.json:
-        print(json.dumps({"project": project, "threads": threads}, indent=2, ensure_ascii=False))
+    if args.json or args.context:
+        result = {"project": project, "threads": threads}
+        if args.context:
+            result["memory"] = (sdir / "MEMORY.md").read_text(encoding="utf-8")
+            result["resources"] = project_context.load_resources(sdir)
+        print(json.dumps(result, indent=2, ensure_ascii=False))
         return 0
 
     print(f"{project.get('icon', '🧭')} {project.get('name', 'Project')} — Hub ({project.get('harness', 'generic')})")
@@ -907,9 +953,9 @@ def cmd_status(args: argparse.Namespace) -> int:
 
 
 def cmd_dashboard(args: argparse.Namespace) -> int:
-    root = Path(args.root).resolve()
-    project, threads_data = ensure_initialized(root)
-    md_path, html_path = regenerate_dashboards(root, project, threads_data)
+    sdir = args.sdir
+    project, threads_data = ensure_initialized(sdir)
+    md_path, html_path = regenerate_dashboards(sdir, project, threads_data)
     print(f"Generated: {md_path}")
     print(f"Generated: {html_path}")
     if args.open:
@@ -1042,9 +1088,7 @@ def _sync_git_worktrees(
         wt_key = str(wt_path)
         existing = None
         for t in threads:
-            if t.get("origin") == "git-worktree" and (
-                t.get("harness_thread_id") == wt_key or t.get("scope") == branch
-            ):
+            if t.get("origin") == "git-worktree" and t.get("harness_thread_id") == wt_key:
                 existing = t
                 break
 
@@ -1139,7 +1183,7 @@ def _sync_antigravity(
 
         existing = None
         for t in threads:
-            if t.get("harness_thread_id") == cid:
+            if t.get("harness", "antigravity") == "antigravity" and t.get("harness_thread_id") == cid:
                 existing = t
                 break
 
@@ -1189,8 +1233,8 @@ HARNESS_SYNC_PROVIDERS = {
 
 
 def cmd_sync(args: argparse.Namespace) -> int:
-    root = Path(args.root).resolve()
-    project, threads_data = ensure_initialized(root)
+    sdir = args.sdir
+    project, threads_data = ensure_initialized(sdir)
     harness = project.get("harness") or detect_harness("auto")
     sources = args.sources
 
@@ -1202,18 +1246,25 @@ def cmd_sync(args: argparse.Namespace) -> int:
     harness_failed = False
 
     if run_git:
-        g_add, g_upd, g_msg = _sync_git_worktrees(root, project, threads_data)
-        notes.append(g_msg)
-        if g_add or g_upd:
-            any_change = True
+        roots = [sdir.parent] if sdir.name == ".one-chat" else []
+        roots.extend(Path(folder) for folder in project.get("folders", []))
+        if not roots:
+            notes.append("no workspace folders attached")
+        for root in dict.fromkeys(roots):
+            g_add, g_upd, g_msg = _sync_git_worktrees(root, project, threads_data)
+            notes.append(f"{root.name}: {g_msg}")
+            if g_add or g_upd:
+                any_change = True
 
     if run_harness:
         provider = HARNESS_SYNC_PROVIDERS.get(harness)
         if provider is None:
-            notes.append(f"{harness} sidebar: no native session-list API (git worktree sync active)")
+            notes.append(f"{harness}: use the host's session tools where available")
+        elif sdir.name != ".one-chat" and not (args.project_id or os.environ.get("ANTIGRAVITY_PROJECT_ID")):
+            notes.append("sidebar skipped: supply the native --project-id to scope discovery")
         else:
             h_add, h_upd, h_msg, ok = provider(
-                root,
+                sdir,
                 project,
                 threads_data,
                 args.project_id,
@@ -1228,12 +1279,11 @@ def cmd_sync(args: argparse.Namespace) -> int:
                 harness_failed = True
                 print(f"Warning ({harness} sync): {h_msg}", file=sys.stderr)
 
-    sdir = state_dir(root)
     if any_change or not (sdir / "DASHBOARD.md").exists():
         project["updated_at"] = utc_now_iso()
         atomic_write_json(sdir / "threads.json", threads_data)
         atomic_write_json(sdir / "project.json", project)
-        regenerate_dashboards(root, project, threads_data)
+        regenerate_dashboards(sdir, project, threads_data)
 
     print("Sync complete — " + " | ".join(notes))
     if harness_failed and sources == "harness":
@@ -1241,7 +1291,7 @@ def cmd_sync(args: argparse.Namespace) -> int:
     return 0
 
 
-def _pin_antigravity_impl(root: Path, title_override: str, conversation_id: str) -> int:
+def _pin_antigravity_impl(sdir: Path, title_override: str, conversation_id: str) -> int:
     addr = os.environ.get("ANTIGRAVITY_LS_ADDRESS", "").strip()
     csrf = os.environ.get("ANTIGRAVITY_CSRF_TOKEN", "").strip()
     conv_id = (conversation_id or os.environ.get("ANTIGRAVITY_CONVERSATION_ID", "")).strip()
@@ -1260,12 +1310,12 @@ def _pin_antigravity_impl(root: Path, title_override: str, conversation_id: str)
 
     title = title_override
     if not title:
-        proj_path = state_dir(root) / "project.json"
+        proj_path = sdir / "project.json"
         if proj_path.exists():
             proj = read_json(proj_path)
-            title = f"{proj.get('icon', '🧭')} {proj.get('name', root.name)} — Hub"
+            title = f"{proj.get('icon', '🧭')} {proj.get('name', sdir.parent.name)} — Hub"
         else:
-            title = f"🧭 {root.name} — Hub"
+            title = f"🧭 {sdir.parent.name} — Hub"
 
     payload = {
         "conversationId": conv_id,
@@ -1286,45 +1336,53 @@ def _pin_antigravity_impl(root: Path, title_override: str, conversation_id: str)
 
 
 def cmd_pin(args: argparse.Namespace) -> int:
-    root = Path(args.root).resolve()
-    proj_path = state_dir(root) / "project.json"
+    sdir = args.sdir
+    proj_path = sdir / "project.json"
     project = read_json(proj_path) if proj_path.exists() else {}
     harness = project.get("harness") or detect_harness("auto")
 
     if harness == "antigravity":
-        return _pin_antigravity_impl(root, args.title, args.conversation_id)
+        return _pin_antigravity_impl(sdir, args.title, args.conversation_id)
 
     icon = project.get("icon", "🧭")
-    name = project.get("name", root.name)
+    name = project.get("name", sdir.parent.name)
     banner = args.title or f"{icon} {name} — Hub ({harness})"
     print(f"Cockpit Banner: {banner}")
-    print(f"Note: '{harness}' has no native chat-pinning API; use this banner & .one-chat/dashboard.html.")
+    print(f"Use native pinning if available in {harness}. Dashboard: {sdir / 'dashboard.html'}")
     return 0
 
 
 def cmd_pin_antigravity(args: argparse.Namespace) -> int:
-    root = Path(args.root).resolve()
-    return _pin_antigravity_impl(root, args.title, args.conversation_id)
+    sdir = args.sdir
+    return _pin_antigravity_impl(sdir, args.title, args.conversation_id)
 
 
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description="One-Chat Project Hub CLI")
     sub = parser.add_subparsers(dest="command", required=True)
 
-    p_init = sub.add_parser("init", help="Initialize .one-chat/ state in project root")
-    p_init.add_argument("--root", default=".", help="Project root directory")
+    p_list = sub.add_parser("projects", help="Find global projects by name and ID")
+    p_list.add_argument("--json", action="store_true")
+
+    p_init = sub.add_parser("init", help="Create or resume a global project, or use --root for local state")
     p_init.add_argument("--name", default="", help="Project name")
-    p_init.add_argument("--icon", default="🧭", help="Project icon emoji")
+    p_init.add_argument("--goal", help="Ongoing objective of the project")
+    p_init.add_argument("--folder", action="append", default=[], help="Attach a workspace (repeatable)")
+    p_init.add_argument("--detach-folder", action="append", default=[], help="Detach a workspace (repeatable)")
+    p_init.add_argument("--icon", help="Project icon emoji")
     p_init.add_argument("--harness", default="auto", help="Harness name or 'auto'")
+    p_init.add_argument("--client", choices=tuple(steering.GUIDANCE),
+                        help="Activate project mode with one-time setup for this chat client")
+    p_init.add_argument("--settings", type=Path, help="Active client's settings.json profile")
     p_init.add_argument("--coordinator-id", default="", help="Coordinator conversation ID")
     p_init.add_argument("--force", action="store_true", help="Overwrite existing state files")
     p_init.set_defaults(func=cmd_init)
 
     p_add = sub.add_parser("thread-add", help="Register a new thread/sub-conversation")
-    p_add.add_argument("--root", default=".", help="Project root directory")
     p_add.add_argument("--title", required=True, help="Short thread title")
     p_add.add_argument("--icon", default="🧵", help="Thread domain icon emoji")
-    p_add.add_argument("--status", default="running", choices=VALID_STATUSES)
+    p_add.add_argument("--status", choices=VALID_STATUSES)
+    p_add.add_argument("--observed", action="store_true", help="Link an existing external conversation")
     p_add.add_argument("--harness-id", default="", help="Harness conversation/agent/branch ID")
     p_add.add_argument("--workspace", default="inherit", help="inherit | share | branch | worktree | cloud")
     p_add.add_argument("--scope", default="", help="Owned files/module/topic")
@@ -1334,7 +1392,6 @@ def build_parser() -> argparse.ArgumentParser:
 
     p_upd = sub.add_parser("thread-update", help="Update an existing thread")
     p_upd.add_argument("id", help="Thread ID (e.g., T-001)")
-    p_upd.add_argument("--root", default=".", help="Project root directory")
     p_upd.add_argument("--status", default=None, choices=VALID_STATUSES)
     p_upd.add_argument("--title", default=None)
     p_upd.add_argument("--icon", default=None)
@@ -1348,24 +1405,21 @@ def build_parser() -> argparse.ArgumentParser:
     p_upd.set_defaults(func=cmd_thread_update)
 
     p_rem = sub.add_parser("remember", help="Record a durable project fact in MEMORY.md")
-    p_rem.add_argument("--root", default=".", help="Project root directory")
     p_rem.add_argument("--section", required=True, choices=tuple(MEMORY_SECTIONS.keys()))
     p_rem.add_argument("--text", required=True, help="Concise rule, decision, or fact")
     p_rem.add_argument("--source", default="", help="Origin thread ID or 'user'")
     p_rem.set_defaults(func=cmd_remember)
 
     p_stat = sub.add_parser("status", help="Print project threads summary")
-    p_stat.add_argument("--root", default=".", help="Project root directory")
     p_stat.add_argument("--json", action="store_true", help="Emit JSON output")
+    p_stat.add_argument("--context", action="store_true", help="Return JSON with current memory and library")
     p_stat.set_defaults(func=cmd_status)
 
     p_dash = sub.add_parser("dashboard", help="Regenerate DASHBOARD.md and dashboard.html")
-    p_dash.add_argument("--root", default=".", help="Project root directory")
     p_dash.add_argument("--open", action="store_true", help="Open dashboard.html in default browser")
     p_dash.set_defaults(func=cmd_dashboard)
 
     p_sync = sub.add_parser("sync", help="Discover git worktrees and native harness sessions")
-    p_sync.add_argument("--root", default=".", help="Project root directory")
     p_sync.add_argument("--sources", default="auto", choices=("auto", "git", "harness", "all"))
     p_sync.add_argument("--project-id", default="", help="Harness project ID override")
     p_sync.add_argument("--include-archived", action="store_true", help="Include archived sessions")
@@ -1373,24 +1427,71 @@ def build_parser() -> argparse.ArgumentParser:
     p_sync.set_defaults(func=cmd_sync)
 
     p_pin_uni = sub.add_parser("pin", help="Pin/title hub where supported or print cockpit banner")
-    p_pin_uni.add_argument("--root", default=".", help="Project root directory")
     p_pin_uni.add_argument("--title", default="", help="Override hub title or banner")
     p_pin_uni.add_argument("--conversation-id", default="", help="Override conversation ID")
     p_pin_uni.set_defaults(func=cmd_pin)
 
     p_pin = sub.add_parser("pin-antigravity", help="Alias for pin on Antigravity")
-    p_pin.add_argument("--root", default=".", help="Project root directory")
     p_pin.add_argument("--title", default="", help="Override conversation title")
     p_pin.add_argument("--conversation-id", default="", help="Override ANTIGRAVITY_CONVERSATION_ID")
     p_pin.set_defaults(func=cmd_pin_antigravity)
 
+    project_context.register_commands(sub)
+    for command, command_parser in sub.choices.items():
+        if command == "projects":
+            continue
+        location = command_parser.add_mutually_exclusive_group()
+        location.add_argument("--project", help="Global project name or stable ID")
+        location.add_argument("--root", help="Use local <root>/.one-chat state")
     return parser
+
+
+def dispatch(args: argparse.Namespace) -> int:
+    if getattr(args, "project_context", False) or getattr(args, "key", None) is not None:
+        project, threads_data = ensure_initialized(args.sdir)
+        code = project_context.execute(args, args.sdir, MEMORY_SECTIONS, atomic_write_text)
+        if code == 0 and args.command in ("remember", "forget", "resource-add"):
+            project["updated_at"] = utc_now_iso()
+            atomic_write_json(args.sdir / "project.json", project)
+            regenerate_dashboards(args.sdir, project, threads_data)
+        return code
+    return int(args.func(args))
 
 
 def main(argv: list[str] | None = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
-    return int(args.func(args))
+    try:
+        if args.command == "projects":
+            return projects.list_projects(args)
+        creating = args.command == "init"
+        if creating and args.settings and args.client not in steering.PREFERENCES:
+            raise ValueError("--settings requires a supported file-backed --client.")
+        if creating and args.client:
+            harness = args.client.split("-", 1)[0]
+            if args.harness not in ("auto", harness):
+                raise ValueError("The selected --client and --harness do not match.")
+            args.harness = harness
+        # Serialize name lookup and creation across simultaneous first messages.
+        registry_lock = transaction(projects.catalog()) if creating and args.root is None else nullcontext()
+        with registry_lock:
+            args.sdir = projects.resolve(args, detect_harness(getattr(args, "harness", "auto")))
+            if not creating and not args.sdir.is_dir():
+                if args.command in ("pin", "pin-antigravity"):
+                    return dispatch(args)
+                raise ValueError(f"No project found at {args.sdir}. Initialize it first.")
+            with transaction(args.sdir):
+                code = dispatch(args)
+        # Release project locks before opening any UI. A client issue must
+        # never roll back a successful activation or prevent project work.
+        if creating and args.client and code == 0:
+            result = steering.execute("activate", args.client, args.settings)
+            if result.get("setup") != "previously-handled":
+                print("Follow-ups: " + json.dumps(result, ensure_ascii=False))
+        return code
+    except (OSError, sqlite3.Error, ValueError) as error:
+        print(f"Error: {error}", file=sys.stderr)
+        return 1
 
 
 if __name__ == "__main__":

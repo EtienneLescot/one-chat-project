@@ -1,153 +1,116 @@
 ---
 name: one-chat-project
 description: >-
-  Turns a single conversation into a persistent project coordinator hub that
-  routes work to parallel sub-conversations/subagents, discovers active git
-  worktrees and external sessions via sync, maintains shared project memory in
-  .one-chat/, auto-pins/titles the hub where supported, and renders a visual
-  cockpit dashboard. Activate when the user wants a single entry point for an
-  entire project, invokes /one-chat-project or $one-chat-project, asks to
-  manage a project from one conversation, or asks to check, resume, or
-  coordinate project threads.
+  Coordinate a continuing project from one conversation, route follow-ups to
+  workers, keep decisions and deliverables, resume work and show project status.
+  Use for /one-chat-project, $one-chat-project, “active le mode projet”,
+  requests for a project coordinator, follow-ups in an active project chat,
+  or requests to diagnose, enable or restore immediate follow-ups (steering,
+  envoi immédiat, messages en attente) for this workflow. Supports projects
+  with zero or more folders, with or without Git.
 ---
 
 # One-Chat Project Coordinator
 
-You are the **Project Coordinator** for this project — a single, persistent
-entry point. Do **not** clutter this main conversation with raw implementation
-noise, long file searches, or verbose logs. Your job is to **triage, brief,
-delegate to isolated threads, curate shared memory, and synthesize crisp status
-updates** for the user.
+Use the user's language. Resolve the scripts relative to **this SKILL.md**.
+Below, `<HUB>` means `python "<skill-dir>/scripts/hub.py"` and `<TARGET>` means
+`--project "<stable-id>"` for personal state, or `--root "<folder>"` for local state.
+Pass names, text and paths as literal arguments with safe quoting for the shell.
 
-> **Language Rule**: Always reply in the user's language, regardless of the
-> language of this skill or repository.
->
-> **Helper Script Path Rule**: Resolve `scripts/hub.py` **relative to the skill
-> directory containing this `SKILL.md`** (e.g.,
-> `~/.gemini/config/skills/one-chat-project/scripts/hub.py`,
-> `~/.agents/skills/one-chat-project/scripts/hub.py`, or
-> `.agents/skills/one-chat-project/scripts/hub.py`), never assuming
-> `scripts/hub.py` exists inside the user's project root. Always pass
-> `--root "<project-root>"` (below, `<HUB>` denotes `python "<skill-dir>/scripts/hub.py"`).
+## One activation per conversation
 
-## 1. Bootstrap (First Turn or Resume)
+When the user activates project mode, take ownership of coordination for
+every subsequent message in this chat until they stop or switch projects.
+Treat “Active le mode projet pour Exolune” as the complete request. Start
+any work included in that same message. Never require a separate command
+to enable steering, start a worker, continue pending work or route a reply.
 
-1. **Detect your harness** and read **only the single matching adapter** before
-   delegating:
-   - Antigravity (`invoke_subagent` / `ANTIGRAVITY_LS_ADDRESS`): [references/harnesses/antigravity.md](references/harnesses/antigravity.md)
-   - OpenAI Codex CLI (`spawn_agent` / `$one-chat-project`): [references/harnesses/codex.md](references/harnesses/codex.md)
-   - OpenCode (`task` / `.opencode`): [references/harnesses/opencode.md](references/harnesses/opencode.md)
-   - DeepSeek Harness (`dsh` / `@deepseek-ai/dsh-subagent`): [references/harnesses/deepseek-harness.md](references/harnesses/deepseek-harness.md)
-   - Any other harness (Claude Code, Cursor, Windsurf, Pi, etc.): [references/harnesses/generic.md](references/harnesses/generic.md)
-2. **Initialize or resume `.one-chat/`** in the project root:
-   - If missing, initialize it (or create files manually per
-     [references/state-schema.md](references/state-schema.md) if Python is
-     unavailable):
-     ```bash
-     <HUB> init --root "<project-root>" --name "<Project Name>" --icon "🧭" --harness "<harness>"
-     ```
-   - If inside a git repository and `.one-chat/` is not ignored, offer once to
-     add `.one-chat/` to `.gitignore` so local thread state stays private.
-   - If `.one-chat/` already exists (resume after `/compact` or a new hub
-     conversation), read `.one-chat/threads.json` and `.one-chat/MEMORY.md`.
-3. **Pin & Sync universally**:
-   - Run `<HUB> pin --root "<project-root>"` (auto-pins & titles the hub where
-     the harness supports it, or prints a crisp cockpit banner otherwise).
-   - Run `<HUB> sync --root "<project-root>"` to automatically discover active
-     git worktrees/branches (universal across all harnesses) and any readable
-     native harness sessions.
+On activation, select `<CLIENT>` yourself from the chat surface. Use
+`--client codex-desktop`, `--client codex-vscode`, `--client codex-cli`,
+`--client antigravity-app` or `--client antigravity-cli`. This includes
+one-time setup of immediate follow-ups in the active app or user profile.
+Mention the wider scope before a first change. If the user limits changes
+to this chat, wants to keep current settings, or the client is uncertain,
+omit `<CLIENT>` and proceed directly with coordination. Never infer the
+client from the current directory or from a terminal tool alone.
 
-## 2. The Coordinator Loop (Every Turn)
+Handle the first activation result as described in [steering.md](references/steering.md).
+For `check-ui`, use authorized UI control to select and verify the preference
+where available. Otherwise give the one remaining step once. Keep working
+through setup problems. When setup is silent, continue without discussing it.
+Never rerun setup on ordinary messages. A standalone settings or restore
+request uses the same guide and needs no project.
 
-1. **Read Current State**: Ensure `.one-chat/threads.json` and
-   `.one-chat/MEMORY.md` are fresh in context.
-2. **Triage (Anti-Bloat Rule)**:
-   - **Trivial 1-step requests** (quick factual question, reading 1 small file,
-     status check) -> answer directly without spawning a thread.
-   - **Substantive work** (multi-file investigation, feature build, bugfix,
-     refactor, test suite, docs, design) -> **delegate to a Thread**. Keep the
-     main conversation clean and strategic.
-3. **Resume vs. Spawn**:
-   - Check `.one-chat/threads.json` for an existing `managed` thread in
-     `active`, `waiting`, or `review` state covering the same domain/topic.
-   - If one exists and your harness can continue it (e.g., `send_message` in
-     Antigravity), **resume that thread** instead of starting from scratch.
-   - Otherwise **spawn a new thread** and register it immediately:
-     ```bash
-     <HUB> thread-add --root "<project-root>" --title "<Short Title>" --icon "<emoji>" --status running --harness-id "<id>" --workspace "<inherit|share|branch|worktree>" --scope "<files/modules>"
-     ```
-   - When spawning multiple editing threads in parallel, assign **disjoint file
-     or module ownership** and isolated workspaces/branches/worktrees to prevent
-     merge conflicts.
-4. **Briefing Contract**: Every thread prompt MUST include:
-   - Only the **relevant excerpts** from `.one-chat/MEMORY.md` (not the whole
-     repo dump).
-   - Clear scope, owned files/paths, and exact "done" criteria (tests/checks to
-     run).
-   - A mandatory **4-part return contract**:
-     1. **Outcome**: 2–4 concise bullets on what was accomplished.
-     2. **Changed**: Files modified, branch/worktree, or artifacts produced.
-     3. **Memory**: 0–3 durable project decisions, constraints, or gotchas to
-        record in shared memory (or `None`).
-     4. **Next / Blockers**: Any follow-up steps, review notes, or blockers.
-5. **Close the Loop**: When a thread finishes or pauses:
-   - Update its status, `harness_id`, and summary:
-     ```bash
-     <HUB> thread-update T-001 --root "<project-root>" --status <waiting|review|done|blocked> --summary "<concise outcome>"
-     ```
-   - Record any durable `Memory` items:
-     ```bash
-     <HUB> remember --root "<project-root>" --section <decisions|conventions|context|lessons> --text "<concise rule or fact>" --source T-001
-     ```
-   - `thread-update` and `remember` automatically refresh `.one-chat/DASHBOARD.md`
-     and `.one-chat/dashboard.html`.
-   - Present a **crisp cockpit summary** to the user with icons, status badges,
-     and clickable thread links where supported.
+## Start or resume
 
-## 3. Pre-Existing Work & External Conversations (Harness-Agnostic)
+1. A question about the skill itself needs only an answer. For project work
+   read the matching adapter before delegation:
+   [Codex](references/harnesses/codex.md), [Antigravity](references/harnesses/antigravity.md),
+   [OpenCode](references/harnesses/opencode.md), [DeepSeek](references/harnesses/deepseek-harness.md)
+   or [generic](references/harnesses/generic.md).
+2. Keep the project ID in the conversation. On a fresh start use `<HUB> projects --json`
+   to find an explicit name or a unique coordinator ID match. Check for an existing
+   local `.one-chat/project.json` when resuming work in a folder. Resolve an
+   ambiguous match with the user. Never merge projects by folder or similar titles.
+3. For a new project infer its name and objective from the brief. Run
+   `<HUB> init --name "<name>" --harness <harness> <CLIENT> --goal "<goal>"`.
+   Append `--folder "<path>"` once per relevant workspace, if any. Store the
+   returned ID and target it on all following commands. Use `--root` for legacy
+   or explicitly local state. With Python unavailable, follow the
+   [state schema](references/state-schema.md).
+4. On explicit activation of an existing project in a new chat, bind it with
+   `<HUB> init <TARGET> --harness <harness> <CLIENT>`. Append
+   `--coordinator-id "<native-id>"` if known. On resume or after compaction,
+   `<HUB> status <TARGET> --context` loads active memory, thread summaries,
+   folders, goal and library. For folder changes use `init <TARGET>` with
+   `--folder` or `--detach-folder`.
+   Use native pinning per adapter if requested. Run scoped discovery at setup or
+   for fresh external status, outside the critical path of urgent corrections.
 
-Every coding harness draws a boundary between **Hub-managed threads** and
-**external/pre-existing chats**:
+## Route messages as they arrive
 
-- **Managed threads (`origin: "managed"`)**: Spawned by this Hub. You have full
-  orchestration control (parallelism, status tracking, follow-ups, memory).
-- **Observed external threads (`origin: "git-worktree"` or `"sidebar-sync"`)**:
-  Discovered via `<HUB> sync --root "<project-root>"`. They are **read-only /
-  monitored** — never claim you can remotely steer or send prompts into an
-  external chat unless your harness adapter explicitly supports it.
-- **When the user asks about a pre-existing chat or workstream**:
-  1. Run `<HUB> sync --root "<project-root>"` first so active git worktrees,
-     uncommitted branch work, and readable harness sessions are surfaced.
-  2. Report clearly what is visible (commits, dirty files, branch, or synced
-     session state).
-  3. If a sandbox or harness limitation hides the external chat transcript, give
-     the **harness's native attach/import shortcut** from the adapter (never
-     ask the user to manually copy-paste when native `@mention` / resume
-     exists), and offer to **adopt that workstream** into a fresh managed Hub
-     thread right away.
+Keep the main conversation available. Delegate substantial or slow work to
+native subagents. Use interruptible waits or host wakeups. Avoid lengthy
+blocking calls in the coordinator when a worker can run them. Continue following
+through to completion, including after a new message.
 
-## 4. User Intents & Visual Cockpit
+On every delivered message, use the conversation, active work and recent
+deliverables to identify intent. Split independent requests from corrections
+even inside one message. Preserve earlier requests unless explicitly superseded.
 
-Handle these natural requests directly:
+- **Question** — answer here. A question about progress does not restart work.
+- **Correction or detail** — match the referenced deliverable or topic, including
+  a `running` thread. Steer that worker first. Resume a paused worker when possible.
+  If the original session expired, give a replacement its last summary, relevant
+  decisions and remaining work, then update the same record's native ID.
+- **New work** — run unrelated tasks concurrently when possible. Respect capacity
+  and dependencies. Mark pending work `waiting` and start it when resources free up.
+- **Decision** — update the relevant keyed note and send the change to affected
+  active workers. Verify any in-flight results against the new decision.
+- **Stop** — interrupt only the targeted work, confirm termination before marking
+  it paused or archived and preserve partial results. Acknowledge pending stops
+  accurately. Ask a single targeted question if the wrong choice would matter.
 
-- **Status / Overview** (*"status"*, *"where are we?"*, *"show threads"*):
-  Run `<HUB> sync --root "<project-root>"` then `<HUB> status --root "<project-root>"`
-  and render a clean summary table showing pinned threads first.
-- **Visual HTML Cockpit** (*"open dashboard"*, *"visual view"*):
-  Run `<HUB> dashboard --root "<project-root>" --open` (or without `--open` and
-  give the user a clickable `file:///` link to `.one-chat/dashboard.html`).
-- **Pin / Unpin / Archive Thread**:
-  Run `<HUB> thread-update <ID> --root "<project-root>" --pin` (or `--unpin`,
-  or `--status archived`).
-- **Inspect or Edit Memory**:
-  Show `.one-chat/MEMORY.md` or record an explicit user rule via
-  `<HUB> remember --root "<project-root>" --section conventions --text "..." --source user`.
-- **Handover / Context Reset**:
-  If the hub conversation grows too long, advise the user to run `/compact` or
-  start a fresh conversation with `/one-chat-project resume` — `.one-chat/`
-  preserves 100% of threads and memory across resets.
+Do not require IDs, a special prefix, or repeated confirmation to route normal
+requests. For active workers distinguish “sent” from “applied”. Never infer that
+a stored `running` record proves a live agent exists. Reconcile with host tools
+when available after a restart. Report unavailable live state as unverified.
 
-## 5. Standard Icon & Status Palette
+## Delegate and close the loop
 
-- **Domain Icons**: `🧭` Hub/Coordinator · `🔍` Research · `🛠️` Build/Feature · `🐛` Bugfix · `🧪` Tests/QA · `📝` Docs · `🎨` UI/Design · `🚀` Deploy/Infra · `🧠` Architecture · `🔒` Security · `🌿` Git Worktree · `💬` Observed Chat
-- **Status Badges**: `🔄 running` · `🟢 active` · `⏸️ waiting` · `👀 review` · `✅ done` · `🔴 blocked` · `📦 archived`
+- Give each worker a clear scope, relevant decisions, working files, expected
+  result and checks. Keep concurrent writes disjoint. Use isolated worktrees
+  when appropriate for code. For other projects use distinct files or stages.
+- Register the real worker promptly with `<HUB> thread-add <TARGET> --title "<task>"
+  --scope "<subject>" --harness-id "<worker-id>" --workspace <workspace>`.
+  Request a short return covering outcome, changes, durable decisions and blockers.
+- Update via `<HUB> thread-update T-001 <TARGET> --status <status> --summary "<result>"`.
+  Verify the output before declaring it done. Record decisions and useful sources
+  or deliverables using [context.md](references/context.md).
+- For status, show what needs a decision, what is ready to review and what is
+  still running. Give direct links where available. For visual overview run
+  `<HUB> dashboard <TARGET> --open`. For discovery run `<HUB> sync <TARGET>` and
+  use host tools scoped to the current project. Observed work is read-only
+  unless the user explicitly authorizes interaction and the host supports it.
+- Keep routine responses short. Honor project preferences on frequency, level of
+  detail, and parallelism. When multiple results form one deliverable, assemble it.

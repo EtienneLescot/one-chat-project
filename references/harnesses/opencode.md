@@ -7,14 +7,14 @@ native subagent / `task` delegation and forked contexts (`context: fork`).
 ## 1. Hub Identity, Sync & Ergonomics
 
 OpenCode does not currently offer a programmatic API to pin a session in the UI.
-- Initialize, emit the cockpit banner, and discover active git worktrees with:
+- Use the shared bootstrap and target from SKILL.md. For example:
   ```bash
-  python "<skill-dir>/scripts/hub.py" init --root "<project-root>" --name "<Project>" --harness opencode
-  python "<skill-dir>/scripts/hub.py" pin --root "<project-root>"
-  python "<skill-dir>/scripts/hub.py" sync --root "<project-root>"
+  python "<skill-dir>/scripts/hub.py" init --name "<Project>" --harness opencode
+  python "<skill-dir>/scripts/hub.py" pin <TARGET>
+  python "<skill-dir>/scripts/hub.py" sync <TARGET>
   ```
 - Surface a compact status header (`🧭 <Project> — Hub`) and keep
-  `.one-chat/DASHBOARD.md` + `.one-chat/dashboard.html` up to date so the user
+  `<state-dir>/DASHBOARD.md` + `<state-dir>/dashboard.html` up to date so the user
   can open the visual cockpit in a browser anytime.
 - For pre-existing work created outside the Hub, `hub.py sync` surfaces active
   git worktrees and uncommitted branch state; offer to adopt any active branch
@@ -35,5 +35,5 @@ OpenCode does not currently offer a programmatic API to pin a session in the UI.
 - **Continuing a thread**:
   - If your OpenCode session supports resuming a subagent task ID, reuse it and
     keep the same `T-XXX` record; otherwise spawn a follow-up worker seeded with
-    the prior thread's summary from `.one-chat/threads.json` and relevant lines
-    from `.one-chat/MEMORY.md`.
+    the prior thread's summary from `<state-dir>/threads.json` and relevant lines
+    from `<state-dir>/MEMORY.md`.

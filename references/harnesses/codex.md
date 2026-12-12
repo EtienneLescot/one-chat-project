@@ -1,60 +1,51 @@
-# OpenAI Codex CLI Harness Adapter
+# OpenAI Codex adapter
 
-Codex CLI supports native background subagents (`spawn_agent`, `wait_agent`,
-`interrupt_agent`), `/subagents` inspection, and explicit `$one-chat-project`
-skill invocation.
+Use the shared bootstrap with `--harness codex`. Commands here use the
+`<HUB>` and `<TARGET>` placeholders defined in [SKILL.md](../../SKILL.md).
+`CODEX_THREAD_ID`, when available, associates the coordinator with the project.
+The hub's own project ID is independent of the desktop project ID and Git.
 
-## 1. Hub Identity, Sync & Ergonomics
+## Follow-ups
 
-Codex CLI does not expose a native API to pin or rename a terminal chat tab from
-inside a turn. Instead:
-- Initialize, display the cockpit banner, and discover active git worktrees with:
-  ```bash
-  python "<skill-dir>/scripts/hub.py" init --root "<project-root>" --name "<Project>" --harness codex
-  python "<skill-dir>/scripts/hub.py" pin --root "<project-root>"
-  python "<skill-dir>/scripts/hub.py" sync --root "<project-root>"
-  ```
-- Render a compact **Cockpit Banner** at the top or bottom of key coordinator
-  replies (e.g., `🧭 <Project> — Hub | 🔄 2 running · ⏸️ 1 waiting · ✅ 4 done`).
-- Users can launch or resume the hub anytime with `$one-chat-project` or
-  `codex resume`.
+Include the active client in the shared project-mode activation. See
+[steering](../steering.md) for Desktop, VS Code and CLI setup. In Desktop
+the first `check-ui` result calls for checking **General → Follow-up behavior
+→ Steer**. Use authorized UI control where available. If inaccessible,
+give that path and [Open Settings](codex://settings) once. The preference
+applies across the app. Follow-ups require no special phrase.
 
-## 2. Pre-Existing Work & External Sessions
+## Active work
 
-- Running `hub.py sync` automatically discovers any existing `git worktree`
-  checkouts and dirty branches as `🌿 Worktree` observed threads — even if they
-  were created by an earlier Codex session.
-- Codex cannot remotely inject prompts into another open Codex terminal
-  session, so offer to either inspect the worktree directly or adopt that branch
-  into a new `spawn_agent` thread (or point the user to `codex resume` if they
-  want to reopen a prior session manually).
+- Delegate independent substantive tasks with `spawn_agent` when available,
+  within the host's limits. Use separate files or isolated workspaces for
+  parallel writers. Follow the project's own worktree location rules.
+- Record a worker's real ID, title and scope. On a correction, use
+  `send_message` for an active worker or `followup_task` to continue a
+  completed worker when available. `interrupt_agent` is for cancellation.
+  Check the result using the host's live agent list or return message.
+- Use interruptible waiting and respond to steering before resuming the wait.
+  In the CLI, `/subagents` opens agent threads. Verify results and integrate
+  only the requested work before marking a thread done.
 
-## 2. Spawning & Managing Threads
+## Existing work
 
-- **New thread (`spawn_agent`)**:
-  - Use built-in agent types: `explorer` for read-only codebase research/audits,
-    `worker` for scoped implementation/tests, or `default` for general tasks.
-  - For **parallel code edits**, isolate each worker in its own git worktree
-    before or inside the brief:
-    ```bash
-    git worktree add ../wt-T-001 -b thread/T-001-auth-fix
-    ```
-    Record `--workspace worktree` and `--harness-id "<agent-id|branch>"` in
-    `scripts/hub.py thread-add`.
-  - Respect Codex's concurrency limit (`max_concurrent_threads_per_session` in
-    `config.toml`); batch excess work into queued `waiting` threads in
-    `.one-chat/threads.json`.
-- **Waiting & Steering**:
-  - Use `wait_agent` to collect results from parallel subagents, or
-    `interrupt_agent` if the user redirects an in-flight thread.
-  - Remind the user they can inspect live/completed subagents anytime with
-    `/subagents` in the Codex CLI.
+- Desktop capabilities vary. Discover the host's project and thread tools.
+  For requests about existing work, use `list_projects`, `list_threads`
+  and `read_thread` where available. Check project membership and start
+  with metadata. Only use relevant transcripts. A working directory alone
+  can belong to several projects.
+- Link a relevant external session with `<HUB> thread-add <TARGET> --observed
+  --harness-id "<native-thread-id>" --title "<title>" --summary "<summary>"`.
+  Repeated registration returns the same record. Use `thread-update` for new
+  observations. Valid local thread UUIDs become `codex://threads/<id>` links.
+- Use native `wait_threads` for a requested check where available. Creating
+  sidebar chats or sending a message to another chat requires explicit user
+  authorization. Keep delegated tasks on native subagents. A request to
+  monitor a chat grants observation only.
+- Where session tools are absent, `<HUB> sync <TARGET>` discovers secondary
+  Git worktrees of attached directories. Those entries describe file state.
+  Use `codex resume` or a new worker with the available context when a
+  previous session cannot be reached.
 
-## 3. Merging & Cleanup
-
-When a worktree thread completes (`review` -> `done`), verify its diff/tests,
-merge or cherry-pick the branch back, and clean up the worktree:
-
-```bash
-git worktree remove ../wt-T-001
-```
+[Codex subagents](https://learn.chatgpt.com/docs/agent-configuration/subagents)
+· [Desktop links](https://learn.chatgpt.com/docs/reference/commands)

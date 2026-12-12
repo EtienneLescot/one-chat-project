@@ -10,7 +10,7 @@
 
 ## Why?
 
-Once you experience managing an entire codebase from **one pinned project conversation** — where a Coordinator scopes tasks, spawns isolated parallel threads, preserves shared memory across workstreams, and keeps the main chat clean — going back to juggling 15 disconnected chat tabs feels broken.
+Once you experience managing an entire project from **one pinned project conversation** — where a Coordinator scopes tasks, spawns isolated parallel threads, preserves shared memory across workstreams, and keeps the main chat clean — going back to juggling 15 disconnected chat tabs feels broken.
 
 Most AI coding harnesses already have subagent primitives, **but lack the single-entry-point project workflow around them**. `one-chat-project` packages that workflow into a zero-friction, portable `SKILL.md` + zero-dependency CLI + offline HTML cockpit.
 
@@ -23,7 +23,7 @@ flowchart LR
     T1 -->|4-part contract| C
     T2 -->|4-part contract| C
     T3 -->|4-part contract| C
-    C <--> M[(🧠 .one-chat/MEMORY.md & threads.json)]
+    C <--> M[(🧠 Project memory & threads.json)]
     C --> D[📊 DASHBOARD.md & dashboard.html]
 ```
 
@@ -62,46 +62,61 @@ git clone https://github.com/EtienneLescot/one-chat-project.git ~/.gemini/config
 | Isolated Code Workspaces | ✅ `share` / `branch` | ✅ `git worktree` | ✅ `git worktree` | ✅ `git worktree` | ✅ `git worktree` |
 | Auto-Pin, Star & Icon Title (`🧭`) | ✅ `hub.py pin` (`ConversationService`) | Banner fallback | Banner fallback | Optional Cordis plugin | Banner fallback |
 | Auto-Discover Existing Work (`hub.py sync`) | ✅ Git worktrees + Sidebar chats | ✅ Git worktrees | ✅ Git worktrees | ✅ Git worktrees | ✅ Git worktrees |
-| Clickable Thread Deep Links | ✅ `conversation://<id>` | `/subagents` | Task IDs | Session IDs | File links |
+| Clickable Thread Deep Links | ✅ `conversation://<id>` | `codex://threads/<id>` or `/subagents` | Task IDs | Session IDs | File links |
 | Shared `MEMORY.md` & `DASHBOARD.md` | ✅ | ✅ | ✅ | ✅ | ✅ |
 | Offline Visual HTML Cockpit | ✅ | ✅ | ✅ | ✅ | ✅ |
 
 ---
 
-## What You Get in `.one-chat/`
+## Start from a chat
 
-When activated in a project, `one-chat-project` creates a lightweight `.one-chat/` folder (keep it local in `.gitignore` or commit it if you want team-shared project state):
+> Use $one-chat-project to coordinate my film, Exolune. Prepare a storyboard
+> and research music. Keep me informed when you need a decision.
 
-- **`project.json`** — Project title, icon (`🧭`), detected harness, coordinator ID.
-- **`threads.json`** — Structured registry (`T-001`, `T-002`, ...) with status (`🔄 running`, `🟢 active`, `⏸️ waiting`, `👀 review`, `✅ done`, `🔴 blocked`, `📦 archived`), pins (`📌`), scope, workspace, and harness IDs.
-- **`MEMORY.md`** — Evolving shared memory across 4 sections (*Architecture Decisions*, *Conventions & Constraints*, *Active Context*, *Lessons Learned*).
-- **`DASHBOARD.md`** — Auto-updated Markdown summary table.
-- **`dashboard.html`** — Zero-dependency offline cockpit UI with dark/light mode, KPI counters, search & status filter chips, pinned filter, clickable `conversation://` links (Antigravity), and rendered project memory.
+Then send a follow-up such as “Make the trailer 60 seconds” or “Show me the
+latest storyboard”. The coordinator handles questions, steers relevant workers,
+and delegates independent tasks. Ask to resume by project name in a new chat.
 
----
+**Immediate follow-ups.** Starting project mode includes one-time setup for
+the current client. The preference applies across that app or user profile.
+Codex CLI already steers with Enter. VS Code and Antigravity CLI can be
+configured automatically. Desktop apps may need one selection in Settings.
+You can ask to keep your current default when starting, or restore a previous
+file preference later. Other projects reuse the setup.
+[Client behavior, scope and commands](references/steering.md)
 
-## Usage Examples
+## Project storage
 
-- **Start a Project Hub:**
-  > *"Use `/one-chat-project` (or `$one-chat-project`) to manage this repo from this conversation."*
-  The coordinator initializes `.one-chat/`, runs `hub.py pin` (auto-pinning & titling `🧭 MyRepo — Hub` on Antigravity), and runs `hub.py sync` to surface any active git worktrees or existing sidebar sessions.
-- **Delegate Parallel Work:**
-  > *"Investigate the slow SQL query, fix the OAuth refresh race condition, and update the API docs."*
-  The coordinator spawns `T-001 🔍`, `T-002 🐛`, and `T-003 📝` in parallel isolated contexts, tracks them, and reports back concisely without flooding your main chat.
-- **Check Status / Sync External Work / Open Visual Cockpit:**
-  > *"Show project status"*, *"Sync active worktrees"*, or *"Open the visual dashboard"*
-- **Bring Context from an Existing Chat:**
-  On Antigravity, use native **`@<conversation-name>`** mentions right inside your Hub chat to attach context from an older conversation in one click (no copy-paste needed).
-- **Survive `/compact` or Start a Fresh Chat:**
-  > Open a new chat and say *"/one-chat-project resume"* — the coordinator reads `.one-chat/threads.json` and `.one-chat/MEMORY.md` and picks up seamlessly.
+By default, state lives in `~/.one-chat/projects/<id>/`. Override the base
+directory with `ONE_CHAT_HOME`. A project can start without files or Git and
+can span several folders. Existing local projects use `--root "<folder>"`.
+The same option creates local state on request. To see the commands directly,
+run the following from the installed skill directory.
 
----
+```sh
+python scripts/hub.py init --name "Exolune" --goal "Finish the short film"
+python scripts/hub.py projects
+python scripts/hub.py status --project "Exolune" --context
+python scripts/hub.py dashboard --project "Exolune" --open
+```
 
-## Honest Limitations
+Add or detach a folder with `init --project "Exolune" --folder "<path>"` or
+`--detach-folder "<path>"`. The hub reads linked workspaces during Git
+discovery. Explicitly select a project when multiple projects share one chat.
+The [state schema](references/state-schema.md) covers on-disk files, locking
+and legacy compatibility. The [context guide](references/context.md) shows
+how to update a decision, review earlier values, and find sources and outputs.
 
-- **Local vs. Cloud Execution:** Unlike Anthropic's cloud-hosted Claude Projects VMs, local harnesses run subagents on your machine — background threads pause/stop if your computer sleeps or the app exits.
-- **Managed vs. Observed Threads:** Threads spawned *by* the Hub (`origin: "managed"`) have full bidirectional orchestration. Pre-existing standalone chats or git worktrees discovered via `hub.py sync` are **observed read-only** (no harness lets an agent remotely inject prompts into another unrelated chat tab) — though you can reference them natively (e.g. `@mention` in Antigravity) or adopt their branch into a new Hub thread.
-- **Native Sidebar UI & Sandbox:** Only harnesses with a local conversation API (currently Antigravity via `ConversationService`) support programmatic pinning, starring, icon titling, and sidebar session listing. On Antigravity, if Terminal Sandbox blocks localhost calls (`HTTP 403`), disable **Project Settings → Sandbox Mode** for that project to unlock native pinning & sidebar sync (`git` worktree sync still works regardless).
+## Execution and discovery
+
+- Workers follow the active client's execution and permission model. Local
+  workers may pause or stop when the machine sleeps or the host exits.
+- Git worktrees and existing sidebar conversations are observed by default.
+  The [Codex adapter](references/harnesses/codex.md) uses available host tools
+  for relevant chats. [Antigravity](references/harnesses/antigravity.md)
+  can use scoped native discovery or conversation mentions.
+- The client controls delivery of pending messages. An active tool call may
+  delay a follow-up even with immediate delivery enabled.
 
 ---
 

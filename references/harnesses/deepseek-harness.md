@@ -6,18 +6,18 @@ a local Web UI (`npx @deepseek-ai/dsh web`).
 
 ## 1. Hub Identity, Sync & Ergonomics
 
-- Initialize, emit the cockpit banner, and discover active git worktrees with:
+- Use the shared bootstrap and target from SKILL.md. For example:
   ```bash
-  python "<skill-dir>/scripts/hub.py" init --root "<project-root>" --name "<Project>" --harness deepseek-harness
-  python "<skill-dir>/scripts/hub.py" pin --root "<project-root>"
-  python "<skill-dir>/scripts/hub.py" sync --root "<project-root>"
+  python "<skill-dir>/scripts/hub.py" init --name "<Project>" --harness deepseek-harness
+  python "<skill-dir>/scripts/hub.py" pin <TARGET>
+  python "<skill-dir>/scripts/hub.py" sync <TARGET>
   ```
 - Recommended model split in `dsh`: run the **Coordinator** on a high-reasoning
   tier (e.g. DeepSeek Pro / Reasoner) and delegate routine file search, coding,
   and test runs to lighter worker subagents.
 - If running in `dsh web` with Creator mode enabled, you can optionally offer to
-  build a small Cordis UI overlay plugin that reads `.one-chat/threads.json` and
-  `.one-chat/MEMORY.md` directly in the web sidebar.
+  build a small Cordis UI overlay plugin that reads `<state-dir>/threads.json` and
+  `<state-dir>/MEMORY.md` directly in the web sidebar.
 - For pre-existing work outside this session, `hub.py sync` automatically
   surfaces active git worktrees and uncommitted changes so the Hub can adopt
   them cleanly.
@@ -34,5 +34,5 @@ a local Web UI (`npx @deepseek-ai/dsh web`).
     `scripts/hub.py thread-add`.
 - **Closing the loop**:
   - As each subagent returns its 4-part contract (`Outcome`, `Changed`,
-    `Memory`, `Next / Blockers`), update `.one-chat/threads.json` and
-    `.one-chat/MEMORY.md` immediately so context survives across restarts.
+    `Memory`, `Next / Blockers`), update `<state-dir>/threads.json` and
+    `<state-dir>/MEMORY.md` immediately so context survives across restarts.

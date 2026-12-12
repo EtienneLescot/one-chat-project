@@ -6,11 +6,14 @@ wakeups, clickable `conversation://<id>` deep links, and a local
 
 ## 1. Auto-Pin, Star, Icon Title & Sync
 
-On bootstrap (first turn in a project), run using the skill's `scripts/hub.py`:
+Use the shared bootstrap with `--harness antigravity`. For immediate follow-ups,
+see [steering](../steering.md) and distinguish the App from the CLI.
+Use the target from SKILL.md. Pin on request. Scope native discovery to a
+known Antigravity project with `--project-id` or `ANTIGRAVITY_PROJECT_ID`.
 
 ```bash
-python "<skill-dir>/scripts/hub.py" pin --root "<project-root>"
-python "<skill-dir>/scripts/hub.py" sync --root "<project-root>"
+python "<skill-dir>/scripts/hub.py" pin <TARGET>
+python "<skill-dir>/scripts/hub.py" sync <TARGET>
 ```
 
 - `pin` calls `ConversationService/UpdateConversation` (via
@@ -27,9 +30,7 @@ python "<skill-dir>/scripts/hub.py" sync --root "<project-root>"
 - **If `ConversationService` returns `HTTP 403` (*Port ... not allowed for HTTP*)**:
   Antigravity's Terminal Sandbox proxy blocks local HTTP calls to the language
   server (`127.0.0.1`).
-  - Give the user the exact 1-line fix: **Project Settings → Sandbox Mode → Off**
-    (or rerun the single `pin`/`sync` command outside the sandbox if prompted)
-    to unlock auto-pinning and live sidebar conversation sync.
+  - Use the built-in conversation reference or worktree fallback. Keep the existing sandbox settings.
   - Note that `hub.py sync --sources auto` still succeeds on git worktrees even
     when the sidebar API is sandbox-blocked.
 - **Importing context from an existing chat**:
@@ -80,7 +81,7 @@ open any sub-conversation in one click:
 
 - **Large structured fan-out** (e.g. reviewing/migrating 10+ files uniformly):
   Use `run_workflow` (`parallel()` / `pipeline()`) and log the workflow as a
-  single parent thread in `.one-chat/threads.json`.
+  single parent thread in `<state-dir>/threads.json`.
 - **User explicitly wants independent sidebar conversations**:
   Use `ConversationService/CreateConversation` (see the built-in
   `conversations` skill) with `$ANTIGRAVITY_PROJECT_ID` and group them using
