@@ -117,7 +117,23 @@ def detect_harness(requested: str) -> str:
         return "opencode"
     if os.environ.get("DSH_HOME") or os.environ.get("DEEPSEEK_HARNESS"):
         return "deepseek-harness"
+    if os.environ.get("CLAUDECODE"):
+        return "claude-code"
     return "generic"
+
+
+def claude_code_surface() -> str:
+    """Return 'desktop' inside the Claude Code desktop app, else 'cli'."""
+    return "desktop" if os.environ.get("CLAUDE_CODE_ENTRYPOINT", "") == "claude-desktop" else "cli"
+
+
+def detect_coordinator_id() -> str:
+    """Best-effort ID of the conversation running the hub, from harness env vars."""
+    for var in ("ANTIGRAVITY_CONVERSATION_ID", "CLAUDE_CODE_HOST_SESSION_ID", "CLAUDE_CODE_SESSION_ID"):
+        value = os.environ.get(var, "").strip()
+        if value:
+            return value
+    return ""
 
 
 def default_memory_markdown(project_name: str, icon: str) -> str:
@@ -704,7 +720,7 @@ def cmd_init(args: argparse.Namespace) -> int:
 
     now = utc_now_iso()
     harness = detect_harness(args.harness)
-    coord_id = args.coordinator_id or os.environ.get("ANTIGRAVITY_CONVERSATION_ID", "")
+    coord_id = args.coordinator_id or detect_coordinator_id()
 
     if proj_path.exists() and not args.force:
         project = read_json(proj_path)
@@ -764,6 +780,7 @@ def cmd_thread_add(args: argparse.Namespace) -> int:
         "harness_thread_id": args.harness_id or "",
         "workspace": args.workspace,
         "scope": args.scope or "",
+        "branch": args.branch or "",
         "summary": args.summary or "",
         "created_at": now,
         "updated_at": now,
@@ -805,6 +822,8 @@ def cmd_thread_update(args: argparse.Namespace) -> int:
         target["workspace"] = args.workspace
     if args.scope is not None:
         target["scope"] = args.scope
+    if args.branch is not None:
+        target["branch"] = args.branch
     if args.summary is not None:
         target["summary"] = args.summary
     if args.pin:
@@ -1040,6 +1059,16 @@ def _sync_git_worktrees(
         summary = " ".join(summary_parts)
 
         wt_key = str(wt_path)
+
+        # A worktree owned by a hub-managed thread (e.g. a Claude Code desktop
+        # session or a Codex worker) is already tracked: never list it twice.
+        if any(
+            t.get("origin", "managed") == "managed"
+            and (t.get("branch") == branch or t.get("harness_thread_id") == wt_key)
+            for t in threads
+        ):
+            continue
+
         existing = None
         for t in threads:
             if t.get("origin") == "git-worktree" and (
@@ -1209,7 +1238,12 @@ def cmd_sync(args: argparse.Namespace) -> int:
 
     if run_harness:
         provider = HARNESS_SYNC_PROVIDERS.get(harness)
-        if provider is None:
+        if provider is None and harness == "claude-code":
+            notes.append(
+                "claude-code sessions: reconcile from the agent with "
+                'mcp__ccd_session_mgmt__list_sessions {"linked": true} (desktop) — see claude-code adapter'
+            )
+        elif provider is None:
             notes.append(f"{harness} sidebar: no native session-list API (git worktree sync active)")
         else:
             h_add, h_upd, h_msg, ok = provider(
@@ -1296,6 +1330,18 @@ def cmd_pin(args: argparse.Namespace) -> int:
 
     icon = project.get("icon", "🧭")
     name = project.get("name", root.name)
+
+    if harness == "claude-code":
+        title = args.title or f"{icon} {name} — Hub"
+        print(f"Cockpit Banner: {title}")
+        if claude_code_surface() == "desktop":
+            print("Claude Code desktop: title & pin this session with the app's tools:")
+            print(f'  mcp__ccd_session_mgmt__set_session_title {{"session_id": "self", "title": {json.dumps(title, ensure_ascii=False)}}}')
+            print('  mcp__ccd_sidebar__set_pinned {"session_id": "self", "pinned": true}')
+        else:
+            print(f"Claude Code CLI: rename this session with `/rename {title}`; reopen it with `claude --resume`.")
+        return 0
+
     banner = args.title or f"{icon} {name} — Hub ({harness})"
     print(f"Cockpit Banner: {banner}")
     print(f"Note: '{harness}' has no native chat-pinning API; use this banner & .one-chat/dashboard.html.")
@@ -1328,6 +1374,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_add.add_argument("--harness-id", default="", help="Harness conversation/agent/branch ID")
     p_add.add_argument("--workspace", default="inherit", help="inherit | share | branch | worktree | cloud")
     p_add.add_argument("--scope", default="", help="Owned files/module/topic")
+    p_add.add_argument("--branch", default="", help="Git branch the thread works on (dedupes worktree sync)")
     p_add.add_argument("--summary", default="", help="Initial goal or outcome summary")
     p_add.add_argument("--pinned", action="store_true", help="Pin thread in cockpit")
     p_add.set_defaults(func=cmd_thread_add)
@@ -1341,6 +1388,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_upd.add_argument("--harness-id", default=None)
     p_upd.add_argument("--workspace", default=None)
     p_upd.add_argument("--scope", default=None)
+    p_upd.add_argument("--branch", default=None)
     p_upd.add_argument("--summary", default=None)
     pin_grp = p_upd.add_mutually_exclusive_group()
     pin_grp.add_argument("--pin", action="store_true")

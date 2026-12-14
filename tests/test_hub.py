@@ -460,5 +460,129 @@ class HubTests(unittest.TestCase):
                 self.assertIn("@mention", err_agy)
 
 
+CLAUDE_ENV_CLEARED = {
+    "ANTIGRAVITY_LS_ADDRESS": None,
+    "ANTIGRAVITY_CONVERSATION_ID": None,
+    "CODEX_HOME": None,
+    "CODEX_SANDBOX": None,
+    "OPENCODE": None,
+    "OPENCODE_CONFIG": None,
+    "DSH_HOME": None,
+    "DEEPSEEK_HARNESS": None,
+    "CLAUDECODE": None,
+    "CLAUDE_CODE_ENTRYPOINT": None,
+    "CLAUDE_CODE_HOST_SESSION_ID": None,
+    "CLAUDE_CODE_SESSION_ID": None,
+}
+
+
+class ClaudeCodeAdapterTests(unittest.TestCase):
+    def test_detects_claude_code_and_records_host_session_as_coordinator(self) -> None:
+        env = dict(CLAUDE_ENV_CLEARED)
+        env.update(
+            {
+                "CLAUDECODE": "1",
+                "CLAUDE_CODE_ENTRYPOINT": "claude-desktop",
+                "CLAUDE_CODE_HOST_SESSION_ID": "local_hub-123",
+                "CLAUDE_CODE_SESSION_ID": "sdk-456",
+            }
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            code, out, err = run_hub(["init", "--root", tmp, "--name", "Forge"], env_overrides=env)
+            self.assertEqual(code, 0, err)
+            self.assertIn("harness=claude-code", out)
+            project = json.loads((Path(tmp) / ".one-chat" / "project.json").read_text(encoding="utf-8"))
+            self.assertEqual(project["harness"], "claude-code")
+            self.assertEqual(project["coordinator_id"], "local_hub-123")
+
+    def test_cli_falls_back_to_sdk_session_id_and_plain_env_is_generic(self) -> None:
+        env = dict(CLAUDE_ENV_CLEARED)
+        env.update({"CLAUDECODE": "1", "CLAUDE_CODE_SESSION_ID": "sdk-456"})
+        with tempfile.TemporaryDirectory() as tmp:
+            run_hub(["init", "--root", tmp, "--name", "Cli"], env_overrides=env)
+            project = json.loads((Path(tmp) / ".one-chat" / "project.json").read_text(encoding="utf-8"))
+            self.assertEqual(project["coordinator_id"], "sdk-456")
+        with tempfile.TemporaryDirectory() as tmp:
+            run_hub(["init", "--root", tmp, "--name", "Plain"], env_overrides=dict(CLAUDE_ENV_CLEARED))
+            project = json.loads((Path(tmp) / ".one-chat" / "project.json").read_text(encoding="utf-8"))
+            self.assertEqual(project["harness"], "generic")
+            self.assertEqual(project["coordinator_id"], "")
+
+    def test_pin_prints_desktop_tool_calls_or_cli_rename(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            run_hub(["init", "--root", tmp, "--name", "Forge", "--harness", "claude-code"])
+
+            desktop = dict(CLAUDE_ENV_CLEARED)
+            desktop.update({"CLAUDECODE": "1", "CLAUDE_CODE_ENTRYPOINT": "claude-desktop"})
+            code, out, err = run_hub(["pin", "--root", tmp], env_overrides=desktop)
+            self.assertEqual(code, 0, err)
+            self.assertIn("🧭 Forge — Hub", out)
+            self.assertIn("mcp__ccd_session_mgmt__set_session_title", out)
+            self.assertIn('"title": "🧭 Forge — Hub"', out)
+            self.assertIn("mcp__ccd_sidebar__set_pinned", out)
+
+            cli = dict(CLAUDE_ENV_CLEARED)
+            cli.update({"CLAUDECODE": "1", "CLAUDE_CODE_ENTRYPOINT": "cli"})
+            code, out, err = run_hub(["pin", "--root", tmp], env_overrides=cli)
+            self.assertEqual(code, 0, err)
+            self.assertIn("/rename 🧭 Forge — Hub", out)
+            self.assertNotIn("mcp__ccd", out)
+
+    def test_branch_field_and_sync_skips_worktrees_of_managed_threads(self) -> None:
+        with tempfile.TemporaryDirectory() as parent:
+            repo = Path(parent) / "repo"
+            repo.mkdir()
+
+            def git(cwd: Path, *args: str) -> None:
+                res = subprocess.run(
+                    ["git", "-C", str(cwd), *args],
+                    capture_output=True,
+                    text=True,
+                    encoding="utf-8",
+                    errors="replace",
+                )
+                self.assertEqual(res.returncode, 0, f"git {' '.join(args)} failed: {res.stderr}")
+
+            git(repo, "init", "-b", "main")
+            git(repo, "config", "user.name", "Test User")
+            git(repo, "config", "user.email", "test@example.com")
+            (repo / "README.md").write_text("hello\n", encoding="utf-8")
+            git(repo, "add", "README.md")
+            git(repo, "commit", "-m", "Initial commit")
+            git(repo, "worktree", "add", str(Path(parent) / "wt-session"), "-b", "claude/t-001-auth-fix")
+            git(repo, "worktree", "add", str(Path(parent) / "wt-other"), "-b", "feat/unrelated")
+
+            run_hub(["init", "--root", str(repo), "--name", "Forge", "--harness", "claude-code"])
+            code, out, err = run_hub(
+                [
+                    "thread-add", "--root", str(repo), "--title", "Auth fix",
+                    "--harness-id", "local_abc", "--workspace", "worktree",
+                ]
+            )
+            self.assertEqual(code, 0, err)
+            self.assertEqual(json.loads(out)["branch"], "")
+
+            # Before the branch is known, the session's worktree shows up as observed.
+            code, out, err = run_hub(["sync", "--root", str(repo), "--sources", "git"])
+            self.assertEqual(code, 0, err)
+            self.assertIn("2 added", out)
+
+            # Once recorded, the managed thread owns it; reset and re-sync.
+            run_hub(["thread-update", "T-001", "--root", str(repo), "--branch", "claude/t-001-auth-fix"])
+            threads_path = repo / ".one-chat" / "threads.json"
+            data = json.loads(threads_path.read_text(encoding="utf-8"))
+            data["threads"] = [t for t in data["threads"] if t["origin"] == "managed"]
+            threads_path.write_text(json.dumps(data), encoding="utf-8")
+
+            code, out, err = run_hub(["sync", "--root", str(repo), "--sources", "git"])
+            self.assertEqual(code, 0, err)
+            self.assertIn("1 added", out)
+            data = json.loads(threads_path.read_text(encoding="utf-8"))
+            scopes = sorted(t.get("scope", "") for t in data["threads"] if t["origin"] == "git-worktree")
+            self.assertEqual(scopes, ["feat/unrelated"])
+            managed = [t for t in data["threads"] if t["origin"] == "managed"]
+            self.assertEqual(managed[0]["branch"], "claude/t-001-auth-fix")
+
+
 if __name__ == "__main__":
     unittest.main()

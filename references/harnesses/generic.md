@@ -1,4 +1,4 @@
-# Generic Harness Adapter (Claude Code, Cursor, Windsurf, Pi, Goose, etc.)
+# Generic Harness Adapter (Cursor, Windsurf, Pi, Goose, etc.)
 
 Use this adapter for any Agent Skills-compatible environment that does not match
 one of the specialized adapters.
@@ -23,8 +23,8 @@ thread (or use the host tool's native session-reference feature if available).
 
 ## 2. Delegation Strategy
 
-- **If your harness has a native subagent / task tool** (e.g., Claude Code's
-  `Agent`/`Task` tool, Cursor subagents, Pi subagents):
+- **If your harness has a native subagent / task tool** (e.g., Cursor
+  subagents, Pi subagents):
   - Delegate all non-trivial tasks to isolated subagents with explicit file
     ownership and the 4-part return contract (`Outcome`, `Changed`, `Memory`,
     `Next / Blockers`).
