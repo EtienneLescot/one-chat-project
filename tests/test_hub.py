@@ -583,6 +583,77 @@ class ClaudeCodeAdapterTests(unittest.TestCase):
             managed = [t for t in data["threads"] if t["origin"] == "managed"]
             self.assertEqual(managed[0]["branch"], "claude/t-001-auth-fix")
 
+    def test_pin_refreshes_coordinator_on_resume_and_keeps_icon_on_reinit(self) -> None:
+        old = dict(CLAUDE_ENV_CLEARED)
+        old.update({"CLAUDECODE": "1", "CLAUDE_CODE_HOST_SESSION_ID": "local_old"})
+        new = dict(CLAUDE_ENV_CLEARED)
+        new.update({"CLAUDECODE": "1", "CLAUDE_CODE_HOST_SESSION_ID": "local_new"})
+        with tempfile.TemporaryDirectory() as tmp:
+            proj_path = Path(tmp) / ".one-chat" / "project.json"
+            run_hub(["init", "--root", tmp, "--name", "Forge", "--icon", "🚀"], env_overrides=old)
+            self.assertEqual(json.loads(proj_path.read_text(encoding="utf-8"))["coordinator_id"], "local_old")
+
+            code, out, err = run_hub(["pin", "--root", tmp], env_overrides=new)
+            self.assertEqual(code, 0, err)
+            self.assertIn("Coordinator: local_old -> local_new", out)
+            self.assertEqual(json.loads(proj_path.read_text(encoding="utf-8"))["coordinator_id"], "local_new")
+
+            # Same conversation again: nothing to change.
+            _, out2, _ = run_hub(["pin", "--root", tmp], env_overrides=new)
+            self.assertNotIn("Coordinator:", out2)
+
+            # Re-init without --icon must not reset the custom icon.
+            run_hub(["init", "--root", tmp], env_overrides=new)
+            self.assertEqual(json.loads(proj_path.read_text(encoding="utf-8"))["icon"], "🚀")
+
+    def test_import_sessions_registers_forgotten_sessions_and_maps_states(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            run_hub(
+                ["init", "--root", tmp, "--name", "Forge", "--harness", "claude-code", "--coordinator-id", "local_hub"]
+            )
+            run_hub(["thread-add", "--root", tmp, "--title", "Tracked", "--harness-id", "local_a"])
+            run_hub(["thread-add", "--root", tmp, "--title", "Finished", "--harness-id", "local_b", "--status", "done"])
+            sessions = [
+                {"sessionId": "local_hub", "title": "🧭 Forge — Hub", "state": "needs_input"},
+                {"sessionId": "local_a", "state": "idle", "branch": "claude/a", "startedBy": "local_hub"},
+                {"sessionId": "local_b", "state": "unread", "startedBy": "local_hub"},
+                {"sessionId": "local_c", "title": "Forgotten", "state": "working", "startedBy": "local_hub"},
+                {"sessionId": "local_d", "title": "Archived one", "isArchived": True, "startedBy": "local_hub"},
+                {"sessionId": "local_x", "title": "Unrelated", "state": "working"},
+                {"sessionId": "local_y", "title": "Other hub", "state": "working", "startedBy": "local_other"},
+            ]
+            sessions_file = Path(tmp) / "sessions.json"
+            sessions_file.write_text(json.dumps(sessions, ensure_ascii=False), encoding="utf-8")
+
+            code, out, err = run_hub(["import-sessions", "--root", tmp, "--file", str(sessions_file)])
+            self.assertEqual(code, 0, err)
+            self.assertIn("2 added, 1 updated", out)
+
+            data = json.loads((Path(tmp) / ".one-chat" / "threads.json").read_text(encoding="utf-8"))
+            by_hid = {t["harness_thread_id"]: t for t in data["threads"]}
+            self.assertEqual(sorted(by_hid), ["local_a", "local_b", "local_c", "local_d"])
+            self.assertEqual(by_hid["local_a"]["status"], "review")  # was running, turn ended
+            self.assertEqual(by_hid["local_a"]["branch"], "claude/a")
+            self.assertEqual(by_hid["local_b"]["status"], "done")  # unread report on a done thread
+            self.assertEqual(by_hid["local_c"]["status"], "running")
+            self.assertEqual(by_hid["local_c"]["title"], "Forgotten")
+            self.assertEqual(by_hid["local_c"]["origin"], "managed")
+            self.assertEqual(by_hid["local_c"]["id"], "T-003")
+            self.assertEqual(by_hid["local_d"]["status"], "archived")
+
+            # Idempotent: a second import changes nothing.
+            _, out2, _ = run_hub(["import-sessions", "--root", tmp, "--file", str(sessions_file)])
+            self.assertIn("0 added, 0 updated", out2)
+
+    def test_import_sessions_rejects_bad_json(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            run_hub(["init", "--root", tmp, "--name", "Forge", "--harness", "claude-code"])
+            bad = Path(tmp) / "bad.json"
+            bad.write_text("{not json", encoding="utf-8")
+            code, _, err = run_hub(["import-sessions", "--root", tmp, "--file", str(bad)])
+            self.assertEqual(code, 1)
+            self.assertIn("cannot read sessions JSON", err)
+
 
 if __name__ == "__main__":
     unittest.main()

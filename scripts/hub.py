@@ -1319,11 +1319,141 @@ def _pin_antigravity_impl(root: Path, title_override: str, conversation_id: str)
     return 0
 
 
+SESSION_STATE_TO_STATUS = {
+    "working": "running",
+    "needs_input": "blocked",
+    "failed": "blocked",
+    "unread": "review",
+}
+
+
+def _load_sessions_payload(source: str) -> list[dict[str, Any]]:
+    raw = sys.stdin.read() if source == "-" else Path(source).read_text(encoding="utf-8-sig")
+    data = json.loads(raw)
+    if isinstance(data, dict):
+        data = data.get("sessions", [])
+    if not isinstance(data, list):
+        raise ValueError("expected a JSON array of sessions")
+    return [s for s in data if isinstance(s, dict) and s.get("sessionId")]
+
+
+def cmd_import_sessions(args: argparse.Namespace) -> int:
+    """Reconcile threads with a host session list (Claude Code desktop `list_sessions`).
+
+    - Sessions already tracked (harness_thread_id == sessionId) get their status
+      and branch refreshed.
+    - Sessions started by the coordinator (startedBy == coordinator_id) that the
+      hub forgot to register are added as managed threads.
+    Everything else (the user's unrelated sessions) is ignored.
+    """
+    root = Path(args.root).resolve()
+    project, threads_data = ensure_initialized(root)
+    try:
+        sessions = _load_sessions_payload(args.file)
+    except (OSError, ValueError) as exc:
+        print(f"Error: cannot read sessions JSON from {args.file!r} ({exc})", file=sys.stderr)
+        return 1
+
+    coord = (args.coordinator or project.get("coordinator_id", "")).strip()
+    threads = threads_data.setdefault("threads", [])
+    by_harness_id = {t["harness_thread_id"]: t for t in threads if t.get("harness_thread_id")}
+    now = utc_now_iso()
+    added = 0
+    updated = 0
+
+    for s in sessions:
+        sid = s["sessionId"]
+        if coord and sid == coord:
+            continue
+        existing = by_harness_id.get(sid)
+        if existing is None and not (coord and s.get("startedBy") == coord):
+            continue
+
+        status = "archived" if s.get("isArchived") else SESSION_STATE_TO_STATUS.get(s.get("state", ""))
+        branch = s.get("branch") or ""
+
+        if existing is not None:
+            current = existing.get("status", "active")
+            if status is None:  # idle / unknown: a finished turn leaves a report to check
+                status = "review" if current == "running" else current
+            elif status == "review" and current in ("done", "archived"):
+                status = current
+            changed = False
+            if status != current:
+                existing["status"] = status
+                changed = True
+            if branch and not existing.get("branch"):
+                existing["branch"] = branch
+                changed = True
+            if changed:
+                existing["updated_at"] = now
+                updated += 1
+            continue
+
+        tid = _allocate_thread_id(threads_data)
+        thread = {
+            "id": tid,
+            "title": s.get("title") or s.get("name") or sid,
+            "icon": "🧵",
+            "status": status or "review",
+            "pinned": False,
+            "origin": "managed",
+            "harness": project.get("harness", "generic"),
+            "harness_thread_id": sid,
+            "workspace": "worktree" if branch else "share",
+            "scope": "",
+            "branch": branch,
+            "summary": "Started by the hub but not registered; added from the session list. Check its report.",
+            "created_at": now,
+            "updated_at": now,
+        }
+        threads.append(thread)
+        by_harness_id[sid] = thread
+        added += 1
+
+    if added or updated:
+        project["updated_at"] = now
+        sdir = state_dir(root)
+        atomic_write_json(sdir / "threads.json", threads_data)
+        atomic_write_json(sdir / "project.json", project)
+        regenerate_dashboards(root, project, threads_data)
+
+    scope_note = f"coordinator {coord}" if coord else "no coordinator_id: only tracked sessions refreshed"
+    print(f"Sessions imported — {added} added, {updated} updated ({scope_note})")
+    return 0
+
+
+def refresh_coordinator(root: Path, project: dict[str, Any], explicit_id: str = "") -> str | None:
+    """Make the conversation running `pin` the hub's coordinator.
+
+    Returns the previous ID when it changed, else None. A hub resumed in a new
+    conversation (after /compact or in a fresh session) otherwise keeps pointing
+    at the old one, and session reconciliation (startedBy) misses its threads.
+    """
+    sdir = state_dir(root)
+    if not (sdir / "project.json").exists():
+        return None
+    new_id = (explicit_id or detect_coordinator_id()).strip()
+    old_id = project.get("coordinator_id", "")
+    if not new_id or new_id == old_id:
+        return None
+    project["coordinator_id"] = new_id
+    project["updated_at"] = utc_now_iso()
+    atomic_write_json(sdir / "project.json", project)
+    if (sdir / "threads.json").exists():
+        regenerate_dashboards(root, project, read_json(sdir / "threads.json"))
+    return old_id
+
+
 def cmd_pin(args: argparse.Namespace) -> int:
     root = Path(args.root).resolve()
     proj_path = state_dir(root) / "project.json"
     project = read_json(proj_path) if proj_path.exists() else {}
     harness = project.get("harness") or detect_harness("auto")
+
+    previous = refresh_coordinator(root, project, args.conversation_id)
+    if previous is not None:
+        print(f"Coordinator: {previous or '—'} -> {project['coordinator_id']}")
 
     if harness == "antigravity":
         return _pin_antigravity_impl(root, args.title, args.conversation_id)
@@ -1360,7 +1490,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_init = sub.add_parser("init", help="Initialize .one-chat/ state in project root")
     p_init.add_argument("--root", default=".", help="Project root directory")
     p_init.add_argument("--name", default="", help="Project name")
-    p_init.add_argument("--icon", default="🧭", help="Project icon emoji")
+    p_init.add_argument("--icon", default="", help="Project icon emoji (default 🧭; kept on re-init)")
     p_init.add_argument("--harness", default="auto", help="Harness name or 'auto'")
     p_init.add_argument("--coordinator-id", default="", help="Coordinator conversation ID")
     p_init.add_argument("--force", action="store_true", help="Overwrite existing state files")
@@ -1419,6 +1549,15 @@ def build_parser() -> argparse.ArgumentParser:
     p_sync.add_argument("--include-archived", action="store_true", help="Include archived sessions")
     p_sync.add_argument("--limit", type=int, default=50, help="Max sessions to fetch")
     p_sync.set_defaults(func=cmd_sync)
+
+    p_imp = sub.add_parser(
+        "import-sessions",
+        help="Reconcile threads with a host session list (JSON array, e.g. Claude Code list_sessions)",
+    )
+    p_imp.add_argument("--root", default=".", help="Project root directory")
+    p_imp.add_argument("--file", required=True, help="Path to the sessions JSON, or '-' for stdin")
+    p_imp.add_argument("--coordinator", default="", help="Override coordinator_id (startedBy match)")
+    p_imp.set_defaults(func=cmd_import_sessions)
 
     p_pin_uni = sub.add_parser("pin", help="Pin/title hub where supported or print cockpit banner")
     p_pin_uni.add_argument("--root", default=".", help="Project root directory")
