@@ -47,6 +47,7 @@ the hub portable across harnesses, resilient to `/compact`, and usable even if
       "harness_thread_id": "subagent-uuid-or-branch",
       "workspace": "share",
       "scope": "src/auth/",
+      "branch": "thread/T-001-auth-fix",
       "summary": "Fixed race condition in refreshToken(); 12 unit tests pass.",
       "created_at": "2026-12-11T09:05:00Z",
       "updated_at": "2026-12-11T09:18:00Z"
@@ -76,6 +77,10 @@ Valid `workspace` values:
 - `worktree` — dedicated `git worktree` (Codex / OpenCode / Generic)
 - `sidebar` — observed external session in the harness sidebar
 - `cloud` — remote/cloud thread
+
+Optional `branch`: the git branch a managed thread works on (e.g. the worktree
+branch of a Claude Code desktop session). `hub.py sync` skips any worktree whose
+branch or path belongs to a managed thread, so a thread is never listed twice.
 
 ## 3. `MEMORY.md`
 

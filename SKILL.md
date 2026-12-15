@@ -38,7 +38,8 @@ updates** for the user.
    - OpenAI Codex CLI (`spawn_agent` / `$one-chat-project`): [references/harnesses/codex.md](references/harnesses/codex.md)
    - OpenCode (`task` / `.opencode`): [references/harnesses/opencode.md](references/harnesses/opencode.md)
    - DeepSeek Harness (`dsh` / `@deepseek-ai/dsh-subagent`): [references/harnesses/deepseek-harness.md](references/harnesses/deepseek-harness.md)
-   - Any other harness (Claude Code, Cursor, Windsurf, Pi, etc.): [references/harnesses/generic.md](references/harnesses/generic.md)
+   - Claude Code (desktop app or CLI / IDE, `CLAUDECODE=1`): [references/harnesses/claude-code.md](references/harnesses/claude-code.md)
+   - Any other harness (Cursor, Windsurf, Pi, etc.): [references/harnesses/generic.md](references/harnesses/generic.md)
 2. **Initialize or resume `.one-chat/`** in the project root:
    - If missing, initialize it (or create files manually per
      [references/state-schema.md](references/state-schema.md) if Python is

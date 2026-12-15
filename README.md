@@ -55,16 +55,16 @@ git clone https://github.com/EtienneLescot/one-chat-project.git ~/.gemini/config
 
 ## Harness Feature Matrix
 
-| Capability | Antigravity | OpenAI Codex | OpenCode | DeepSeek Harness | Generic / Others |
-| :--- | :---: | :---: | :---: | :---: | :---: |
-| Single Coordinator Loop (`SKILL.md`) | ✅ | ✅ | ✅ | ✅ | ✅ |
-| Parallel Subagents / Threads | ✅ `invoke_subagent` | ✅ `spawn_agent` | ✅ `task` / `context: fork` | ✅ `@deepseek-ai/dsh-subagent` | ✅ Native or Handoff files |
-| Isolated Code Workspaces | ✅ `share` / `branch` | ✅ `git worktree` | ✅ `git worktree` | ✅ `git worktree` | ✅ `git worktree` |
-| Auto-Pin, Star & Icon Title (`🧭`) | ✅ `hub.py pin` (`ConversationService`) | Banner fallback | Banner fallback | Optional Cordis plugin | Banner fallback |
-| Auto-Discover Existing Work (`hub.py sync`) | ✅ Git worktrees + Sidebar chats | ✅ Git worktrees | ✅ Git worktrees | ✅ Git worktrees | ✅ Git worktrees |
-| Clickable Thread Deep Links | ✅ `conversation://<id>` | `/subagents` | Task IDs | Session IDs | File links |
-| Shared `MEMORY.md` & `DASHBOARD.md` | ✅ | ✅ | ✅ | ✅ | ✅ |
-| Offline Visual HTML Cockpit | ✅ | ✅ | ✅ | ✅ | ✅ |
+| Capability | Antigravity | Claude Code | OpenAI Codex | OpenCode | DeepSeek Harness | Generic / Others |
+| :--- | :---: | :---: | :---: | :---: | :---: | :---: |
+| Single Coordinator Loop (`SKILL.md`) | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
+| Parallel Subagents / Threads | ✅ `invoke_subagent` | ✅ Desktop sessions (`start_session`) + `Agent` subagents | ✅ `spawn_agent` | ✅ `task` / `context: fork` | ✅ `@deepseek-ai/dsh-subagent` | ✅ Native or Handoff files |
+| Isolated Code Workspaces | ✅ `share` / `branch` | ✅ Per-session worktree / `isolation: worktree` | ✅ `git worktree` | ✅ `git worktree` | ✅ `git worktree` | ✅ `git worktree` |
+| Auto-Pin, Star & Icon Title (`🧭`) | ✅ `hub.py pin` (`ConversationService`) | ✅ Desktop sidebar tools (`set_session_title`, `set_pinned`); CLI `/rename` | Banner fallback | Banner fallback | Optional Cordis plugin | Banner fallback |
+| Auto-Discover Existing Work (`hub.py sync`) | ✅ Git worktrees + Sidebar chats | ✅ Git worktrees + `list_sessions` | ✅ Git worktrees | ✅ Git worktrees | ✅ Git worktrees | ✅ Git worktrees |
+| Clickable Thread Deep Links | ✅ `conversation://<id>` | ✅ `#local_<id>` (desktop) | `/subagents` | Task IDs | Session IDs | File links |
+| Shared `MEMORY.md` & `DASHBOARD.md` | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
+| Offline Visual HTML Cockpit | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
 
 ---
 
