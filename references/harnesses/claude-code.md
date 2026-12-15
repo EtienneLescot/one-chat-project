@@ -11,6 +11,8 @@ Detect which one you are on before delegating:
 `hub.py` auto-detects both as `--harness claude-code` (via `CLAUDECODE`), and
 records the hub's own session ID (`CLAUDE_CODE_HOST_SESSION_ID`, i.e.
 `local_<id>` on desktop, else `CLAUDE_CODE_SESSION_ID`) as `coordinator_id`.
+Every `pin` refreshes it, so a hub resumed in a new session takes over the
+threads; `import-sessions` relies on it to find the sessions the hub started.
 
 > **Host rules win.** The desktop app's system prompt defines when sessions may
 > be started, offered or proposed, and when to use a subagent instead. This
@@ -66,7 +68,9 @@ The desktop app gives the hub two primitives. Pick per task, not per habit:
    and the task leans on it.
 3. **Name** it after the thread (`name: "t-001-auth-fix"`) and give
    `branch_name` the same slug so its worktree branch is recognisable.
-4. **Register** right away:
+4. **Register** right away, in the same turn as `start_session`, before
+   anything else (a session the hub started but did not register drops out of
+   the cockpit; the reconciliation below catches it, but only afterwards):
    ```bash
    python "<skill-dir>/scripts/hub.py" thread-add --root "<project-root>" --title "Auth fix" --icon "🐛" \
      --status running --harness-id "local_<id>" --workspace worktree --scope "src/auth/"
@@ -86,19 +90,30 @@ The desktop app gives the hub two primitives. Pick per task, not per habit:
   diff, branch or PR. Then close the loop (`thread-update`, `remember`).
 - **Follow-ups** go to the existing session with `SendMessage` (`to:
   "local_<id>"`), not a new session; set the thread back to `running`.
-- **Reconcile state** on "status" requests: call
-  `mcp__ccd_session_mgmt__list_sessions` with `{"linked": true}` and map each
-  hub thread's `state`:
+- **Reconcile state** on resume and on every "status" request:
+  1. Call `mcp__ccd_session_mgmt__list_sessions` with `{"linked": true}`.
+  2. Write the returned JSON array, unchanged, to a temporary file and run:
+     ```bash
+     python "<skill-dir>/scripts/hub.py" import-sessions --root "<project-root>" --file "<tmp>.json"
+     ```
+     It refreshes every tracked thread (`harness_thread_id` = `sessionId`) and
+     **adds any session the hub started (`startedBy` = `coordinator_id`) that
+     was never registered**. Rename and scope those new threads afterwards
+     (`thread-update`), after reading their report.
+  3. Run `hub.py sync` for git worktrees.
 
-  | `state` | thread status |
+  Status mapping applied by `import-sessions`:
+
+  | session `state` | thread status |
   | :--- | :--- |
   | `working` | `running` |
   | `needs_input` | `blocked` (the user must answer in that session) |
-  | `unread` / `idle` with a report to check | `review` |
+  | `unread` | `review` (a report to check), unless already `done` |
+  | `idle` | `review` if the thread was `running`, else unchanged |
   | `failed` | `blocked` |
   | archived | `archived` |
 
-  Then run `hub.py sync` for git worktrees.
+  Without Python, apply the same mapping by hand.
 
 ### Merging and cleanup
 

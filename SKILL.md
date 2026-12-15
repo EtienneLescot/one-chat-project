@@ -53,7 +53,10 @@ updates** for the user.
      conversation), read `.one-chat/threads.json` and `.one-chat/MEMORY.md`.
 3. **Pin & Sync universally**:
    - Run `<HUB> pin --root "<project-root>"` (auto-pins & titles the hub where
-     the harness supports it, or prints a crisp cockpit banner otherwise).
+     the harness supports it, or prints a crisp cockpit banner otherwise). Run
+     it on **every** bootstrap, resume included: it also records the current
+     conversation as `coordinator_id`, so a hub resumed in a new conversation
+     keeps finding the threads it starts.
    - Run `<HUB> sync --root "<project-root>"` to automatically discover active
      git worktrees/branches (universal across all harnesses) and any readable
      native harness sessions.
